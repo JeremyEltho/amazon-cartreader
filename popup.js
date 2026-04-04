@@ -44,7 +44,7 @@ const CONNECTION_STATE_COPY = {
   [CONNECTION_STATES.CONNECTING]: {
     label: "connecting",
     tone: "connecting",
-    detail: "Connecting to the order history backend…"
+    detail: "Connecting to the order history source…"
   },
   [CONNECTION_STATES.INDEXING_ORDERS]: {
     label: "indexing orders",
@@ -128,14 +128,41 @@ async function handleConnectOrders() {
     await persistImportState(createImportState(CONNECTION_STATES.CONNECTING));
     renderProfileSection();
 
-    const importResult = await window.AmazonOrderProfile.fetchImportedOrderHistory();
-    const importedItems = importResult.records;
+    let importResult;
+    let importedItems = [];
+    let backendError = null;
+    const activeTab = await getActiveTab();
+    const canDirectImportFromActiveTab = Boolean(
+      activeTab && activeTab.url && isSupportedAmazonOrderHistoryUrl(activeTab.url)
+    );
+
+    if (canDirectImportFromActiveTab) {
+      const directImportResult = await fetchImportedOrderHistoryFromActiveAmazonPage(activeTab);
+      importResult = {
+        endpoint: directImportResult.endpoint,
+        records: directImportResult.records
+      };
+      importedItems = directImportResult.records;
+    } else {
+      try {
+        importResult = await window.AmazonOrderProfile.fetchImportedOrderHistory();
+        importedItems = importResult.records;
+      } catch (error) {
+        backendError = error;
+        const directImportResult = await fetchImportedOrderHistoryFromActiveAmazonPage(activeTab);
+        importResult = {
+          endpoint: directImportResult.endpoint,
+          records: directImportResult.records
+        };
+        importedItems = directImportResult.records;
+      }
+    }
 
     if (!importedItems.length) {
       await persistImportState(createImportState(
         CONNECTION_STATES.FAILED,
         "The order history connection failed.",
-        `The backend at ${importResult.endpoint} returned 0 order records. Populate imported-orders.json with your normalized order data and retry.`
+        `Imported 0 records from ${importResult.endpoint}. Open your Amazon order history page while signed in, then click Connect order history again.`
       ));
       renderProfileSection();
       return;
@@ -147,6 +174,8 @@ async function handleConnectOrders() {
     ));
     renderProfileSection();
     await waitForUiTick();
+
+    const persistedBackendEndpoint = await persistImportedOrdersToBackend(importedItems);
 
     currentProfile = window.AmazonOrderProfile.buildPreferenceProfile(importedItems);
 
@@ -161,19 +190,111 @@ async function handleConnectOrders() {
     await chrome.storage.local.set({
       [STORAGE_KEYS.orderPreferenceProfile]: currentProfile
     });
+    const storageSuffix = persistedBackendEndpoint
+      ? ` and synced the imported records to ${persistedBackendEndpoint}`
+      : "";
+
     await persistImportState(createImportState(
       CONNECTION_STATES.PROFILE_READY,
-      `Profile ready. Indexed ${currentProfile.orderCount} order${currentProfile.orderCount === 1 ? "" : "s"} from ${importResult.endpoint} and stored the preference profile locally.`
+      `Profile ready. Indexed ${currentProfile.orderCount} order${currentProfile.orderCount === 1 ? "" : "s"} from ${importResult.endpoint}, stored the preference profile locally${storageSuffix}.`
     ));
+
+    if (backendError) {
+      currentImportState.detail = `Profile ready from live Amazon page import. Backend was unavailable: ${backendError.message}`;
+      await persistImportState(currentImportState);
+    }
+
     renderProfileSection();
   } catch (error) {
     await persistImportState(createImportState(
       CONNECTION_STATES.FAILED,
       "The order history connection failed.",
-      error && error.message ? error.message : "Unknown backend failure."
+      error && error.message
+        ? `${error.message} Open your Amazon order history page and retry to import directly from the site.`
+        : "Unknown order history import failure."
     ));
     renderProfileSection();
   }
+}
+
+async function fetchImportedOrderHistoryFromActiveAmazonPage(existingTab) {
+  const tab = existingTab || await getActiveTab();
+
+  if (!tab || !tab.id || !tab.url) {
+    throw new Error("No active browser tab is available for direct order history import.");
+  }
+
+  if (!isSupportedAmazonOrderHistoryUrl(tab.url)) {
+    throw new Error("Open your Amazon order history page (Your Orders) while signed in, then retry.");
+  }
+
+  await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    files: ["content.js"]
+  });
+
+  const result = await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    func: () => {
+      if (typeof window.__amazonCartReaderParseOrderHistory !== "function") {
+        return {
+          success: false,
+          error: "Order history parser was not available in the page context."
+        };
+      }
+
+      return window.__amazonCartReaderParseOrderHistory();
+    }
+  });
+
+  const payload = result && result[0] ? result[0].result : null;
+
+  if (!payload || !payload.success || !payload.data || !Array.isArray(payload.data.items)) {
+    const message = payload && payload.error ? payload.error : "Direct order history parsing failed.";
+    throw new Error(message);
+  }
+
+  const records = payload.data.items.map((record, index) => window.AmazonOrderProfile.sanitizeImportedOrderItem
+    ? window.AmazonOrderProfile.sanitizeImportedOrderItem(record, index)
+    : record
+  );
+
+  return {
+    endpoint: payload.data.sourceUrl || tab.url,
+    records
+  };
+}
+
+async function persistImportedOrdersToBackend(records) {
+  if (!Array.isArray(records) || !records.length) {
+    return "";
+  }
+
+  const endpoints = window.AmazonOrderProfile && Array.isArray(window.AmazonOrderProfile.FALLBACK_ORDER_HISTORY_ENDPOINTS)
+    ? window.AmazonOrderProfile.FALLBACK_ORDER_HISTORY_ENDPOINTS
+    : [];
+
+  for (const endpoint of endpoints) {
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ items: records })
+      });
+
+      if (response.ok) {
+        return endpoint;
+      }
+    } catch (_error) {
+      // Backend sync is optional; keep the local profile flow non-blocking.
+    }
+  }
+
+  return "";
 }
 
 async function loadBootstrapState() {
@@ -268,6 +389,28 @@ function isSupportedAmazonCartUrl(url) {
     }
 
     return parsed.pathname.startsWith("/gp/cart") || parsed.pathname.startsWith("/cart");
+  } catch (error) {
+    return false;
+  }
+}
+
+function isSupportedAmazonOrderHistoryUrl(url) {
+  try {
+    const parsed = new URL(url);
+    const isAmazon = parsed.hostname === "www.amazon.com" || parsed.hostname === "amazon.com";
+
+    if (!isAmazon) {
+      return false;
+    }
+
+    const orderHistoryPaths = [
+      "/gp/your-account/order-history",
+      "/gp/css/order-history",
+      "/your-orders/orders",
+      "/your-account/order-history"
+    ];
+
+    return orderHistoryPaths.some((pathPrefix) => parsed.pathname.startsWith(pathPrefix));
   } catch (error) {
     return false;
   }

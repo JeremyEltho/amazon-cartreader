@@ -11,15 +11,18 @@ Chrome Manifest V3 extension that imports normalized Amazon order history from a
 
 ## Use
 
-1. Create `imported-orders.json` in this folder by copying `imported-orders.example.json` and replacing it with your real normalized order records.
-2. Run `npm start` in this folder to launch the local backend at `http://localhost:3000/api/imported-orders`.
-3. Open the extension popup.
-4. Click `Connect order history` to import past orders and build the local preference profile in `chrome.storage.local`.
-5. Review the completion summary, including indexed orders and top colors, sizes, flavors, scents, categories, and brands.
-6. Save your preferred shoe size in the popup. The extension defaults to `9`.
-7. Open your Amazon.com cart in a browser tab.
-8. Review the parsed item titles, prices, quantities, and subtotal in the popup.
-9. If a cart item looks like footwear and its parsed size is not your saved size, the cart page shows an automatic warning modal and the popup shows the same warning state.
+1. Open your Amazon order history page (`Your Orders`) while signed in.
+2. Open the extension popup on that tab.
+3. Click `Connect order history` to import order records directly from the page and build the local preference profile in `chrome.storage.local`.
+4. Review the completion summary, including indexed orders and top colors, sizes, flavors, scents, categories, and brands.
+5. Save your preferred shoe size in the popup. The extension defaults to `9`.
+6. Open your Amazon.com cart in a browser tab.
+7. Review the parsed item titles, prices, quantities, and subtotal in the popup.
+8. If a cart item looks like footwear and its parsed size is not your saved size, the cart page shows an automatic warning modal and the popup shows the same warning state.
+
+Optional backend mode:
+
+- Run `npm start` in this folder and serve normalized order history records from `http://localhost:3000/api/imported-orders` if you prefer backend-driven imports.
 
 ## Backend Contract
 
@@ -65,10 +68,10 @@ If the AI endpoint is unreachable or the key is missing, the extension silently 
 
 **Endpoints:**
 
-| Path | Description |
-|---|---|
-| `GET /api/health` | Server status |
-| `GET /api/imported-orders` | Raw normalized order records from `imported-orders.json` |
+| Path                             | Description                                              |
+| -------------------------------- | -------------------------------------------------------- |
+| `GET /api/health`                | Server status                                            |
+| `GET /api/imported-orders`       | Raw normalized order records from `imported-orders.json` |
 | `GET /api/ai-preference-profile` | Gemini-extracted preferences (requires `GEMINI_API_KEY`) |
 
 ## Notes

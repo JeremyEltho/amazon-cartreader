@@ -1,2 +1,6 @@
 imported-orders.json
 .env
+node_modules/
+order-history.sqlite
+order-history.sqlite-shm
+order-history.sqlite-wal

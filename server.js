@@ -2,6 +2,13 @@ const fs = require("fs");
 const path = require("path");
 const http = require("http");
 const https = require("https");
+const {
+  ORDER_HISTORY_DB_FILE,
+  extractItemsArray,
+  getOrderItems,
+  hydrateFromJsonFile,
+  upsertOrderItems
+} = require("./sqlite-store");
 
 const PORT = Number.parseInt(process.env.PORT || "3000", 10);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -34,8 +41,32 @@ const server = http.createServer((request, response) => {
       service: "amazon-cart-reader-backend",
       dataSource: source.mode,
       ordersAvailable: source.items.length,
-      orderHistoryFile: ORDER_HISTORY_FILE
+      orderHistoryFile: ORDER_HISTORY_FILE,
+      orderHistoryDbFile: ORDER_HISTORY_DB_FILE
     });
+    return;
+  }
+
+  if (request.method === "POST" && url.pathname === ORDER_HISTORY_PATH) {
+    readJsonBody(request)
+      .then((payload) => {
+        const items = extractItemsArray(payload);
+        const upsertedCount = upsertOrderItems(items);
+        const latest = getOrderItems();
+
+        sendJson(response, 200, {
+          ok: true,
+          upsertedCount,
+          totalStored: latest.length,
+          source: "sqlite",
+          dbFile: ORDER_HISTORY_DB_FILE
+        });
+      })
+      .catch((error) => {
+        sendJson(response, 400, {
+          error: `Could not persist imported orders: ${error.message}`
+        });
+      });
     return;
   }
 
@@ -52,7 +83,8 @@ const server = http.createServer((request, response) => {
 
     sendJson(response, 200, {
       items: source.items,
-      source: source.mode
+      source: source.mode,
+      dbFile: ORDER_HISTORY_DB_FILE
     });
     return;
   }
@@ -101,6 +133,7 @@ const server = http.createServer((request, response) => {
       },
       dataSource: source.mode,
       orderHistoryFile: ORDER_HISTORY_FILE,
+      orderHistoryDbFile: ORDER_HISTORY_DB_FILE,
       exampleFile: ORDER_HISTORY_EXAMPLE_FILE,
       ordersAvailable: source.items.length,
       geminiModel: GEMINI_MODEL
@@ -118,19 +151,30 @@ server.listen(PORT, HOST, () => {
     `Amazon Cart Reader backend listening on http://${HOST}:${PORT}\n` +
     `Health: http://${HOST}:${PORT}${HEALTH_PATH}\n` +
     `Orders: http://${HOST}:${PORT}${ORDER_HISTORY_PATH}\n` +
-    `Order history file: ${ORDER_HISTORY_FILE}\n`
+    `Order history file: ${ORDER_HISTORY_FILE}\n` +
+    `Order history database: ${ORDER_HISTORY_DB_FILE}\n`
   );
 });
 
 function getOrderHistorySource() {
+  const dbItems = getOrderItems();
+
+  if (dbItems.length) {
+    return {
+      ready: true,
+      mode: "sqlite",
+      items: dbItems
+    };
+  }
+
   if (fs.existsSync(ORDER_HISTORY_FILE)) {
     try {
-      const payload = JSON.parse(fs.readFileSync(ORDER_HISTORY_FILE, "utf8"));
-      const items = extractItemsArray(payload);
+      const hydrated = hydrateFromJsonFile(ORDER_HISTORY_FILE);
+      const items = getOrderItems();
 
       return {
         ready: true,
-        mode: "file",
+        mode: hydrated > 0 ? "sqlite-from-file" : "sqlite",
         items
       };
     } catch (error) {
@@ -144,35 +188,53 @@ function getOrderHistorySource() {
   }
 
   if (USE_SAMPLE_DATA) {
+    upsertOrderItems(SAMPLE_ORDERS);
+
     return {
       ready: true,
-      mode: "sample",
-      items: SAMPLE_ORDERS
+      mode: "sqlite-from-sample",
+      items: getOrderItems()
     };
   }
 
   return {
     ready: false,
-    mode: "missing-file",
+    mode: "missing-data",
     items: [],
-    error: `No order history file found at ${ORDER_HISTORY_FILE}.`
+    error: `No order history data found. POST records to ${ORDER_HISTORY_PATH} or create ${ORDER_HISTORY_FILE}.`
   };
 }
 
-function extractItemsArray(payload) {
-  if (Array.isArray(payload)) {
-    return payload;
-  }
+function readJsonBody(request) {
+  return new Promise((resolve, reject) => {
+    let raw = "";
 
-  if (payload && typeof payload === "object") {
-    for (const key of ["items", "orders", "records", "data"]) {
-      if (Array.isArray(payload[key])) {
-        return payload[key];
+    request.on("data", (chunk) => {
+      raw += chunk;
+
+      if (raw.length > 5 * 1024 * 1024) {
+        reject(new Error("Request body is too large."));
+        request.destroy();
       }
-    }
-  }
+    });
 
-  throw new Error("Expected an array or an object with an items/orders/records/data array.");
+    request.on("end", () => {
+      if (!raw.trim()) {
+        resolve([]);
+        return;
+      }
+
+      try {
+        resolve(JSON.parse(raw));
+      } catch (error) {
+        reject(new Error(`Invalid JSON body: ${error.message}`));
+      }
+    });
+
+    request.on("error", (error) => {
+      reject(error);
+    });
+  });
 }
 
 function setCorsHeaders(request, response) {
@@ -186,7 +248,7 @@ function setCorsHeaders(request, response) {
     response.setHeader("Access-Control-Allow-Origin", "*");
   }
 
-  response.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+  response.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   response.setHeader("Access-Control-Allow-Headers", "Accept, Content-Type");
   response.setHeader("Content-Type", "application/json; charset=utf-8");
 }

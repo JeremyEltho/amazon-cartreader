@@ -37,6 +37,35 @@
     };
   }
 
+  if (typeof window.__amazonCartReaderParseOrderHistory !== "function") {
+    window.__amazonCartReaderParseOrderHistory = function amazonCartReaderParseOrderHistory() {
+      try {
+        if (!isAmazonOrderHistoryPage(window.location)) {
+          return {
+            success: false,
+            error: "Open your Amazon order history page to import real order data."
+          };
+        }
+
+        const records = extractOrderHistoryItems();
+
+        return {
+          success: true,
+          data: {
+            items: records,
+            sourceUrl: window.location.href,
+            capturedAt: new Date().toISOString()
+          }
+        };
+      } catch (error) {
+        return {
+          success: false,
+          error: error && error.message ? error.message : "Unknown order history parsing error."
+        };
+      }
+    };
+  }
+
   if (!window.__amazonCartReaderAutoWarningBootstrapped) {
     window.__amazonCartReaderAutoWarningBootstrapped = true;
     bootstrapAutoWarning();
@@ -47,6 +76,206 @@
     const pathname = locationLike.pathname || "";
     const isAmazon = hostname === "www.amazon.com" || hostname === "amazon.com";
     return isAmazon && (pathname.startsWith("/gp/cart") || pathname.startsWith("/cart"));
+  }
+
+  function isAmazonOrderHistoryPage(locationLike) {
+    const hostname = locationLike.hostname || "";
+    const pathname = locationLike.pathname || "";
+    const isAmazon = hostname === "www.amazon.com" || hostname === "amazon.com";
+
+    if (!isAmazon) {
+      return false;
+    }
+
+    const orderHistoryPaths = [
+      "/gp/your-account/order-history",
+      "/gp/css/order-history",
+      "/your-orders/orders",
+      "/your-account/order-history"
+    ];
+
+    return orderHistoryPaths.some((pathPrefix) => pathname.startsWith(pathPrefix));
+  }
+
+  function extractOrderHistoryItems() {
+    const orderContainers = collectOrderContainers();
+    const records = [];
+    let generatedOrderIndex = 1;
+
+    for (const container of orderContainers) {
+      const orderText = getText(container);
+      const orderIdFromText = extractOrderId(orderText);
+      const orderDate = extractOrderDate(orderText);
+      const productLinks = collectProductLinks(container);
+      const seenProductKeys = new Set();
+
+      for (const link of productLinks) {
+        const row = link.closest("li, .a-fixed-left-grid, .a-section, .a-row") || container;
+        const title = getText(link) || getText(link.querySelector("img"));
+
+        if (!title) {
+          continue;
+        }
+
+        const productUrl = normalizeUrl(link.getAttribute("href"));
+        const asin = extractAsin(productUrl);
+        const dedupeKey = `${orderIdFromText || ""}|${asin || ""}|${title.toLowerCase()}`;
+
+        if (seenProductKeys.has(dedupeKey)) {
+          continue;
+        }
+
+        seenProductKeys.add(dedupeKey);
+
+        const contextText = getText(row);
+        const quantity = extractQuantity(contextText);
+        const unitPrice = extractPrice(contextText);
+        const variantText = extractVariantText(contextText, title);
+        const normalizedOrderId = orderIdFromText || `ORDER-SCRAPED-${generatedOrderIndex}`;
+
+        generatedOrderIndex += 1;
+
+        records.push({
+          orderId: normalizedOrderId,
+          orderDate: orderDate || new Date().toISOString(),
+          productTitle: title,
+          asin,
+          category: "",
+          brand: "",
+          variantText,
+          quantity,
+          unitPrice,
+          currency: "USD",
+          returned: false,
+          returnReason: null
+        });
+      }
+    }
+
+    return records;
+  }
+
+  function collectOrderContainers() {
+    const selectors = [
+      "div.order",
+      "div.js-order-card",
+      "div.order-card",
+      "div.yohtmlc-order-level",
+      "[id^='orderDetails']"
+    ];
+    const unique = new Map();
+
+    for (const selector of selectors) {
+      const nodes = document.querySelectorAll(selector);
+
+      for (const node of nodes) {
+        const key = node.id || node.getAttribute("data-order-id") || String(unique.size);
+
+        if (!unique.has(key)) {
+          unique.set(key, node);
+        }
+      }
+    }
+
+    if (!unique.size) {
+      return [document.body];
+    }
+
+    return Array.from(unique.values());
+  }
+
+  function collectProductLinks(container) {
+    const selectors = [
+      "a.a-link-normal[href*='/dp/']",
+      "a.a-link-normal[href*='/gp/product/']",
+      "a[href*='/dp/']",
+      "a[href*='/gp/product/']"
+    ];
+    const links = [];
+    const seen = new Set();
+
+    for (const selector of selectors) {
+      const nodes = container.querySelectorAll(selector);
+
+      for (const node of nodes) {
+        const href = node.getAttribute("href") || "";
+        const title = getText(node);
+        const key = `${href}|${title}`;
+
+        if (!seen.has(key)) {
+          seen.add(key);
+          links.push(node);
+        }
+      }
+    }
+
+    return links;
+  }
+
+  function extractOrderId(text) {
+    const match = text.match(/order\s*#?\s*([0-9-]{6,})/i);
+    return match && match[1] ? match[1].trim() : "";
+  }
+
+  function extractOrderDate(text) {
+    const match = text.match(/ordered\s+on\s+([a-z]+\s+\d{1,2},\s+\d{4})/i);
+
+    if (!match || !match[1]) {
+      return "";
+    }
+
+    const parsed = new Date(match[1]);
+    return Number.isNaN(parsed.getTime()) ? "" : parsed.toISOString();
+  }
+
+  function extractQuantity(text) {
+    const match = text.match(/(?:qty|quantity)\s*[:x]?\s*(\d+)/i);
+
+    if (!match || !match[1]) {
+      return 1;
+    }
+
+    const parsed = Number.parseInt(match[1], 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+  }
+
+  function extractPrice(text) {
+    const match = text.match(/\$\s*(\d+(?:,\d{3})*(?:\.\d{2})?)/);
+
+    if (!match || !match[1]) {
+      return null;
+    }
+
+    const parsed = Number.parseFloat(match[1].replace(/,/g, ""));
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  function extractVariantText(text, title) {
+    if (!text) {
+      return "";
+    }
+
+    const compact = text.replace(/\s+/g, " ").trim();
+    const withoutTitle = title ? compact.replace(title, "").trim() : compact;
+    return withoutTitle.length <= 160 ? withoutTitle : withoutTitle.slice(0, 160);
+  }
+
+  function extractAsin(url) {
+    if (!url) {
+      return "";
+    }
+
+    const dpMatch = url.match(/\/dp\/([A-Z0-9]{10})/i);
+    if (dpMatch && dpMatch[1]) {
+      return dpMatch[1].toUpperCase();
+    }
+
+    const gpMatch = url.match(/\/gp\/product\/([A-Z0-9]{10})/i);
+    if (gpMatch && gpMatch[1]) {
+      return gpMatch[1].toUpperCase();
+    }
+
+    return "";
   }
 
   function collectItemContainers() {
