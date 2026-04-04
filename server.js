@@ -2,19 +2,26 @@ const fs = require("fs");
 const path = require("path");
 const http = require("http");
 const https = require("https");
+const { DatabaseSync } = require("node:sqlite");
 
 const PORT = Number.parseInt(process.env.PORT || "3000", 10);
 const HOST = process.env.HOST || "127.0.0.1";
 const ORDER_HISTORY_PATH = "/api/imported-orders";
+const ORDER_PROFILE_PATH = "/api/order-preference-profile";
 const AI_PREFERENCE_PATH = "/api/ai-preference-profile";
 const HEALTH_PATH = "/api/health";
 const ORDER_HISTORY_FILE = process.env.ORDER_HISTORY_FILE || path.join(__dirname, "imported-orders.json");
 const ORDER_HISTORY_EXAMPLE_FILE = path.join(__dirname, "imported-orders.example.json");
+const SQLITE_DATABASE_FILE = process.env.SQLITE_DATABASE_FILE || path.join(__dirname, "amazon-cart-reader.sqlite");
 const USE_SAMPLE_DATA = process.env.USE_SAMPLE_DATA === "true";
 const SAMPLE_ORDERS = buildSampleOrders();
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
 const GEMINI_MODEL = "gemini-2.5-flash-lite";
 const GEMINI_MAX_ORDERS = 500;
+const LATEST_PROFILE_KEY = "latest";
+
+const database = initializeDatabase(SQLITE_DATABASE_FILE);
+const statements = prepareStatements(database);
 
 const server = http.createServer((request, response) => {
   setCorsHeaders(request, response);
@@ -34,26 +41,113 @@ const server = http.createServer((request, response) => {
       service: "amazon-cart-reader-backend",
       dataSource: source.mode,
       ordersAvailable: source.items.length,
+      sqliteDatabaseFile: SQLITE_DATABASE_FILE,
+      sqliteOrdersAvailable: getStoredOrderCount(),
+      sqliteProfileAvailable: hasStoredPreferenceProfile(),
       orderHistoryFile: ORDER_HISTORY_FILE
     });
     return;
   }
 
-  if (request.method === "GET" && url.pathname === ORDER_HISTORY_PATH) {
-    if (!source.ready) {
-      sendJson(response, 503, {
-        error: source.error,
-        orderHistoryFile: ORDER_HISTORY_FILE,
-        exampleFile: ORDER_HISTORY_EXAMPLE_FILE,
-        note: "Create imported-orders.json with your normalized ImportedOrderItem records, then retry."
+  if (url.pathname === ORDER_HISTORY_PATH) {
+    if (request.method === "GET") {
+      if (!source.ready) {
+        sendJson(response, 503, {
+          error: source.error,
+          sqliteDatabaseFile: SQLITE_DATABASE_FILE,
+          orderHistoryFile: ORDER_HISTORY_FILE,
+          exampleFile: ORDER_HISTORY_EXAMPLE_FILE,
+          note: "Create imported-orders.json with your normalized ImportedOrderItem records, or scrape orders from Amazon and POST them into the backend."
+        });
+        return;
+      }
+
+      sendJson(response, 200, {
+        items: source.items,
+        source: source.mode,
+        sqliteDatabaseFile: SQLITE_DATABASE_FILE
       });
       return;
     }
 
-    sendJson(response, 200, {
-      items: source.items,
-      source: source.mode
-    });
+    if (request.method === "POST") {
+      readJsonBody(request)
+        .then((payload) => {
+          const items = extractItemsArray(payload);
+
+          if (!items.length) {
+            sendJson(response, 400, { error: "No order records provided in request body." });
+            return;
+          }
+
+          const sourceLabel = payload && typeof payload === "object"
+            ? sanitizeText(payload.source) || "api"
+            : "api";
+          const result = saveImportedOrders(items, sourceLabel);
+
+          sendJson(response, 200, {
+            ok: true,
+            savedCount: result.savedCount,
+            totalCount: result.totalCount,
+            source: "sqlite",
+            sqliteDatabaseFile: SQLITE_DATABASE_FILE
+          });
+        })
+        .catch((error) => {
+          sendJson(response, 400, { error: `Invalid request body: ${error.message}` });
+        });
+      return;
+    }
+
+    sendJson(response, 405, { error: "Method not allowed." });
+    return;
+  }
+
+  if (url.pathname === ORDER_PROFILE_PATH) {
+    if (request.method === "GET") {
+      const storedProfile = getStoredPreferenceProfile();
+
+      if (!storedProfile) {
+        sendJson(response, 404, {
+          error: "No persisted order preference profile is stored in SQLite yet.",
+          sqliteDatabaseFile: SQLITE_DATABASE_FILE
+        });
+        return;
+      }
+
+      sendJson(response, 200, {
+        profile: storedProfile.profile,
+        source: storedProfile.source,
+        savedAt: storedProfile.savedAt,
+        sqliteDatabaseFile: SQLITE_DATABASE_FILE
+      });
+      return;
+    }
+
+    if (request.method === "POST") {
+      readJsonBody(request)
+        .then((payload) => {
+          const profile = extractProfilePayload(payload);
+          const sourceLabel = payload && typeof payload === "object"
+            ? sanitizeText(payload.source) || "popup"
+            : "popup";
+          const result = savePreferenceProfile(profile, sourceLabel);
+
+          sendJson(response, 200, {
+            ok: true,
+            profile: result.profile,
+            source: result.source,
+            savedAt: result.savedAt,
+            sqliteDatabaseFile: SQLITE_DATABASE_FILE
+          });
+        })
+        .catch((error) => {
+          sendJson(response, 400, { error: `Invalid request body: ${error.message}` });
+        });
+      return;
+    }
+
+    sendJson(response, 405, { error: "Method not allowed." });
     return;
   }
 
@@ -66,38 +160,33 @@ const server = http.createServer((request, response) => {
     }
 
     if (request.method === "POST") {
-      let rawBody = "";
-      request.on("data", (chunk) => { rawBody += chunk; });
-      request.on("end", () => {
-        let orders;
+      readJsonBody(request)
+        .then((payload) => {
+          const orders = extractItemsArray(payload);
 
-        try {
-          orders = extractItemsArray(JSON.parse(rawBody));
-        } catch (error) {
+          if (!orders.length) {
+            sendJson(response, 400, { error: "No order records provided in request body." });
+            return;
+          }
+
+          return callGeminiFlash(orders)
+            .then((preferences) => {
+              sendJson(response, 200, {
+                ...preferences,
+                source: "ai",
+                model: GEMINI_MODEL,
+                generatedAt: new Date().toISOString()
+              });
+            });
+        })
+        .catch((error) => {
           sendJson(response, 400, { error: `Invalid request body: ${error.message}` });
-          return;
-        }
-
-        if (!orders.length) {
-          sendJson(response, 400, { error: "No order records provided in request body." });
-          return;
-        }
-
-        callGeminiFlash(orders)
-          .then((preferences) => {
-            sendJson(response, 200, {
-              ...preferences,
-              source: "ai",
-              model: GEMINI_MODEL,
-              generatedAt: new Date().toISOString()
-            });
-          })
-          .catch((error) => {
-            sendJson(response, 502, {
-              error: `Gemini preference extraction failed: ${error.message}`
-            });
+        })
+        .catch((error) => {
+          sendJson(response, 502, {
+            error: `Gemini preference extraction failed: ${error.message}`
           });
-      });
+        });
       return;
     }
 
@@ -105,6 +194,7 @@ const server = http.createServer((request, response) => {
       if (!source.ready) {
         sendJson(response, 503, {
           error: source.error,
+          sqliteDatabaseFile: SQLITE_DATABASE_FILE,
           orderHistoryFile: ORDER_HISTORY_FILE,
           note: "No order history data available to analyze."
         });
@@ -138,10 +228,12 @@ const server = http.createServer((request, response) => {
       endpoints: {
         health: HEALTH_PATH,
         importedOrders: ORDER_HISTORY_PATH,
+        orderPreferenceProfile: ORDER_PROFILE_PATH,
         aiPreferenceProfile: AI_PREFERENCE_PATH
       },
       dataSource: source.mode,
       orderHistoryFile: ORDER_HISTORY_FILE,
+      sqliteDatabaseFile: SQLITE_DATABASE_FILE,
       exampleFile: ORDER_HISTORY_EXAMPLE_FILE,
       ordersAvailable: source.items.length,
       geminiModel: GEMINI_MODEL
@@ -159,11 +251,145 @@ server.listen(PORT, HOST, () => {
     `Amazon Cart Reader backend listening on http://${HOST}:${PORT}\n` +
     `Health: http://${HOST}:${PORT}${HEALTH_PATH}\n` +
     `Orders: http://${HOST}:${PORT}${ORDER_HISTORY_PATH}\n` +
-    `Order history file: ${ORDER_HISTORY_FILE}\n`
+    `Profiles: http://${HOST}:${PORT}${ORDER_PROFILE_PATH}\n` +
+    `Order history file: ${ORDER_HISTORY_FILE}\n` +
+    `SQLite database: ${SQLITE_DATABASE_FILE}\n`
   );
 });
 
+function initializeDatabase(databaseFile) {
+  const db = new DatabaseSync(databaseFile);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS imported_orders (
+      dedupe_key TEXT PRIMARY KEY,
+      order_id TEXT NOT NULL,
+      order_date TEXT NOT NULL,
+      product_title TEXT NOT NULL,
+      asin TEXT,
+      category TEXT,
+      brand TEXT,
+      variant_text TEXT,
+      quantity INTEGER NOT NULL,
+      unit_price REAL,
+      currency TEXT,
+      returned INTEGER NOT NULL DEFAULT 0,
+      return_reason TEXT,
+      source TEXT NOT NULL,
+      saved_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS imported_orders_order_date_idx
+      ON imported_orders (order_date DESC);
+
+    CREATE TABLE IF NOT EXISTS stored_profiles (
+      profile_key TEXT PRIMARY KEY,
+      generated_at TEXT NOT NULL,
+      source TEXT NOT NULL,
+      profile_json TEXT NOT NULL,
+      saved_at TEXT NOT NULL
+    );
+  `);
+
+  return db;
+}
+
+function prepareStatements(db) {
+  return {
+    upsertImportedOrder: db.prepare(`
+      INSERT INTO imported_orders (
+        dedupe_key,
+        order_id,
+        order_date,
+        product_title,
+        asin,
+        category,
+        brand,
+        variant_text,
+        quantity,
+        unit_price,
+        currency,
+        returned,
+        return_reason,
+        source,
+        saved_at
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      )
+      ON CONFLICT(dedupe_key) DO UPDATE SET
+        order_date = excluded.order_date,
+        product_title = excluded.product_title,
+        asin = excluded.asin,
+        category = excluded.category,
+        brand = excluded.brand,
+        variant_text = excluded.variant_text,
+        quantity = excluded.quantity,
+        unit_price = excluded.unit_price,
+        currency = excluded.currency,
+        returned = excluded.returned,
+        return_reason = excluded.return_reason,
+        source = excluded.source,
+        saved_at = excluded.saved_at
+    `),
+    selectImportedOrders: db.prepare(`
+      SELECT
+        order_id,
+        order_date,
+        product_title,
+        asin,
+        category,
+        brand,
+        variant_text,
+        quantity,
+        unit_price,
+        currency,
+        returned,
+        return_reason
+      FROM imported_orders
+      ORDER BY order_date DESC, order_id DESC, product_title ASC
+    `),
+    countImportedOrders: db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM imported_orders
+    `),
+    upsertStoredProfile: db.prepare(`
+      INSERT INTO stored_profiles (
+        profile_key,
+        generated_at,
+        source,
+        profile_json,
+        saved_at
+      ) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(profile_key) DO UPDATE SET
+        generated_at = excluded.generated_at,
+        source = excluded.source,
+        profile_json = excluded.profile_json,
+        saved_at = excluded.saved_at
+    `),
+    selectStoredProfile: db.prepare(`
+      SELECT profile_json, source, saved_at
+      FROM stored_profiles
+      WHERE profile_key = ?
+    `),
+    countStoredProfiles: db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM stored_profiles
+      WHERE profile_key = ?
+    `)
+  };
+}
+
 function getOrderHistorySource() {
+  const storedOrderCount = getStoredOrderCount();
+
+  if (storedOrderCount > 0) {
+    return {
+      ready: true,
+      mode: "sqlite",
+      items: getStoredOrders()
+    };
+  }
+
   if (fs.existsSync(ORDER_HISTORY_FILE)) {
     try {
       const payload = JSON.parse(fs.readFileSync(ORDER_HISTORY_FILE, "utf8"));
@@ -196,8 +422,103 @@ function getOrderHistorySource() {
     ready: false,
     mode: "missing-file",
     items: [],
-    error: `No order history file found at ${ORDER_HISTORY_FILE}.`
+    error: `No order history file found at ${ORDER_HISTORY_FILE}, and the SQLite store at ${SQLITE_DATABASE_FILE} has 0 records.`
   };
+}
+
+function saveImportedOrders(records, sourceLabel) {
+  const normalizedRecords = records.map((record, index) => normalizeImportedOrderRecord(record, index, sourceLabel));
+
+  runInTransaction(() => {
+    for (const record of normalizedRecords) {
+      statements.upsertImportedOrder.run(
+        buildImportedOrderDedupeKey(record),
+        record.orderId,
+        record.orderDate,
+        record.productTitle,
+        record.asin,
+        record.category,
+        record.brand,
+        record.variantText,
+        record.quantity,
+        record.unitPrice,
+        record.currency,
+        record.returned ? 1 : 0,
+        record.returnReason,
+        record.source,
+        record.savedAt
+      );
+    }
+  });
+
+  return {
+    savedCount: normalizedRecords.length,
+    totalCount: getStoredOrderCount()
+  };
+}
+
+function getStoredOrders() {
+  return statements.selectImportedOrders.all().map((row) => ({
+    orderId: row.order_id,
+    orderDate: row.order_date,
+    productTitle: row.product_title,
+    asin: row.asin || "",
+    category: row.category || "",
+    brand: row.brand || "",
+    variantText: row.variant_text || "",
+    quantity: Number(row.quantity) || 1,
+    unitPrice: row.unit_price == null ? null : Number(row.unit_price),
+    currency: row.currency || "",
+    returned: Boolean(row.returned),
+    returnReason: row.return_reason == null ? null : row.return_reason
+  }));
+}
+
+function getStoredOrderCount() {
+  const row = statements.countImportedOrders.get();
+  return row && row.count ? Number(row.count) : 0;
+}
+
+function savePreferenceProfile(profile, sourceLabel) {
+  const normalizedProfile = normalizePreferenceProfile(profile);
+  const savedAt = new Date().toISOString();
+
+  statements.upsertStoredProfile.run(
+    LATEST_PROFILE_KEY,
+    normalizedProfile.generatedAt,
+    sourceLabel,
+    JSON.stringify(normalizedProfile),
+    savedAt
+  );
+
+  return {
+    profile: normalizedProfile,
+    source: sourceLabel,
+    savedAt
+  };
+}
+
+function getStoredPreferenceProfile() {
+  const row = statements.selectStoredProfile.get(LATEST_PROFILE_KEY);
+
+  if (!row || !row.profile_json) {
+    return null;
+  }
+
+  try {
+    return {
+      profile: normalizePreferenceProfile(JSON.parse(row.profile_json)),
+      source: row.source || "sqlite",
+      savedAt: row.saved_at || ""
+    };
+  } catch (error) {
+    throw new Error(`Stored profile JSON is invalid: ${error.message}`);
+  }
+}
+
+function hasStoredPreferenceProfile() {
+  const row = statements.countStoredProfiles.get(LATEST_PROFILE_KEY);
+  return Boolean(row && Number(row.count) > 0);
 }
 
 function extractItemsArray(payload) {
@@ -216,6 +537,104 @@ function extractItemsArray(payload) {
   throw new Error("Expected an array or an object with an items/orders/records/data array.");
 }
 
+function extractProfilePayload(payload) {
+  if (payload && typeof payload === "object" && payload.profile && typeof payload.profile === "object") {
+    return payload.profile;
+  }
+
+  if (payload && typeof payload === "object") {
+    return payload;
+  }
+
+  throw new Error("Expected a profile object or an object with a profile field.");
+}
+
+function normalizeImportedOrderRecord(record, index, sourceLabel) {
+  if (!record || typeof record !== "object") {
+    throw new Error(`Imported order item at index ${index} is invalid.`);
+  }
+
+  const orderId = sanitizeText(record.orderId);
+  const orderDate = sanitizeText(record.orderDate);
+  const productTitle = sanitizeText(record.productTitle);
+
+  if (!orderId || !orderDate || !productTitle) {
+    throw new Error(`Imported order item at index ${index} is missing required fields.`);
+  }
+
+  return {
+    orderId,
+    orderDate,
+    productTitle,
+    asin: sanitizeText(record.asin) || null,
+    category: sanitizeFacetValue(record.category) || null,
+    brand: sanitizeFacetValue(record.brand) || null,
+    variantText: sanitizeText(record.variantText) || null,
+    quantity: normalizeQuantity(record.quantity),
+    unitPrice: normalizeNumber(record.unitPrice),
+    currency: sanitizeText(record.currency) || "USD",
+    returned: Boolean(record.returned),
+    returnReason: record.returnReason == null ? null : sanitizeText(record.returnReason) || null,
+    source: sourceLabel || "api",
+    savedAt: new Date().toISOString()
+  };
+}
+
+function buildImportedOrderDedupeKey(record) {
+  return [
+    record.orderId,
+    record.asin || normalizeSlug(record.productTitle),
+    normalizeSlug(record.variantText || "")
+  ].join("::");
+}
+
+function normalizePreferenceProfile(profile) {
+  if (!profile || typeof profile !== "object") {
+    throw new Error("Preference profile must be an object.");
+  }
+
+  if (typeof profile.orderCount !== "number") {
+    throw new Error("Preference profile is missing numeric orderCount.");
+  }
+
+  return {
+    ...profile,
+    generatedAt: sanitizeText(profile.generatedAt) || new Date().toISOString()
+  };
+}
+
+function readJsonBody(request) {
+  return new Promise((resolve, reject) => {
+    let rawBody = "";
+
+    request.on("data", (chunk) => {
+      rawBody += chunk;
+    });
+
+    request.on("end", () => {
+      try {
+        resolve(rawBody ? JSON.parse(rawBody) : {});
+      } catch (error) {
+        reject(error);
+      }
+    });
+
+    request.on("error", reject);
+  });
+}
+
+function runInTransaction(work) {
+  database.exec("BEGIN");
+
+  try {
+    work();
+    database.exec("COMMIT");
+  } catch (error) {
+    database.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 function setCorsHeaders(request, response) {
   const origin = request.headers.origin;
 
@@ -227,7 +646,7 @@ function setCorsHeaders(request, response) {
     response.setHeader("Access-Control-Allow-Origin", "*");
   }
 
-  response.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+  response.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   response.setHeader("Access-Control-Allow-Headers", "Accept, Content-Type");
   response.setHeader("Content-Type", "application/json; charset=utf-8");
 }
@@ -323,17 +742,14 @@ function callGeminiFlash(orders) {
 }
 
 function extractFirstJson(text) {
-  // Strip markdown fences if present
   const stripped = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```\s*$/i, "").trim();
 
-  // Try the whole string first
   try {
     return JSON.parse(stripped);
-  } catch (_e) {
-    // Fall through to extraction
+  } catch (_error) {
+    // Fall through to outer-object extraction.
   }
 
-  // Find the outermost { ... } block
   const start = stripped.indexOf("{");
   const end = stripped.lastIndexOf("}");
 
@@ -367,6 +783,37 @@ function normalizeAiPreferences(raw) {
     topCategories: normalizeList(raw.topCategories),
     topBrands: normalizeList(raw.topBrands)
   };
+}
+
+function sanitizeText(value) {
+  return typeof value === "string"
+    ? value.replace(/\s+/g, " ").trim()
+    : "";
+}
+
+function sanitizeFacetValue(value) {
+  return sanitizeText(value).toLowerCase();
+}
+
+function normalizeQuantity(value) {
+  const quantity = Number.parseInt(value, 10);
+  return Number.isFinite(quantity) && quantity > 0 ? quantity : 1;
+}
+
+function normalizeNumber(value) {
+  if (value == null || value === "") {
+    return null;
+  }
+
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function normalizeSlug(value) {
+  return sanitizeText(value)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 }
 
 function buildSampleOrders() {

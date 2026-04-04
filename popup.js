@@ -239,7 +239,10 @@ async function handleScrapeCurrentPage() {
       [STORAGE_KEYS.scrapedOrdersBuffer]: currentScrapedOrders
     });
 
-    scraperStatusEl.textContent = `Collected ${payload.records.length} order line item${payload.records.length === 1 ? "" : "s"} from this page.`;
+    const persistence = await tryPersistOrdersToBackend(payload.records, "amazon_orders_scrape");
+    scraperStatusEl.textContent = persistence && persistence.ok
+      ? `Collected ${payload.records.length} order line item${payload.records.length === 1 ? "" : "s"} from this page and synced them to backend SQLite.`
+      : `Collected ${payload.records.length} order line item${payload.records.length === 1 ? "" : "s"} from this page. Backend SQLite sync is unavailable, so these records are only in extension storage for now.`;
     renderScraperPanel(tab);
   } catch (error) {
     scraperStatusEl.textContent = error && error.message ? error.message : "Unexpected scrape error.";
@@ -327,15 +330,33 @@ function isAmazonOrderHistoryUrl(url) {
 async function loadBootstrapState() {
   const stored = await chrome.storage.local.get(Object.values(STORAGE_KEYS));
   const preferredSize = normalizePreferredSize(stored[STORAGE_KEYS.preferredShoeSize]) || DEFAULT_PREFERRED_SHOE_SIZE;
-  const profile = isValidProfile(stored[STORAGE_KEYS.orderPreferenceProfile])
+  let profile = isValidProfile(stored[STORAGE_KEYS.orderPreferenceProfile])
     ? stored[STORAGE_KEYS.orderPreferenceProfile]
     : null;
-  const importState = normalizeImportState(stored[STORAGE_KEYS.orderImportState], profile);
 
-  await chrome.storage.local.set({
+  if (!profile) {
+    try {
+      const backendProfile = await window.AmazonOrderProfile.fetchStoredPreferenceProfile();
+
+      if (isValidProfile(backendProfile.profile)) {
+        profile = backendProfile.profile;
+      }
+    } catch (_error) {
+      // Backend snapshot unavailable — continue with local-only bootstrap.
+    }
+  }
+
+  const importState = normalizeImportState(stored[STORAGE_KEYS.orderImportState], profile);
+  const bootstrapUpdate = {
     [STORAGE_KEYS.preferredShoeSize]: preferredSize,
     [STORAGE_KEYS.orderImportState]: importState
-  });
+  };
+
+  if (profile) {
+    bootstrapUpdate[STORAGE_KEYS.orderPreferenceProfile] = profile;
+  }
+
+  await chrome.storage.local.set(bootstrapUpdate);
 
   const scrapedOrders = Array.isArray(stored[STORAGE_KEYS.scrapedOrdersBuffer])
     ? stored[STORAGE_KEYS.scrapedOrdersBuffer]
@@ -633,6 +654,40 @@ function clearCartResults() {
   cartItemsEl.hidden = true;
   metaEl.hidden = true;
   cartItemsEl.innerHTML = "";
+}
+
+async function tryPersistOrdersToBackend(records, source) {
+  try {
+    const result = await window.AmazonOrderProfile.persistImportedOrderHistory(records, { source });
+    return { ok: true, result };
+  } catch (_error) {
+    return { ok: false };
+  }
+}
+
+async function tryPersistProfileToBackend(profile, source) {
+  try {
+    const result = await window.AmazonOrderProfile.persistPreferenceProfile(profile, { source });
+    return { ok: true, result };
+  } catch (_error) {
+    return { ok: false };
+  }
+}
+
+function buildBackendSyncNote(ordersPersistence, profilePersistence) {
+  if (ordersPersistence && ordersPersistence.ok && profilePersistence && profilePersistence.ok) {
+    return " Synced the orders and profile snapshot to backend SQLite.";
+  }
+
+  if (profilePersistence && profilePersistence.ok) {
+    return " Synced the profile snapshot to backend SQLite.";
+  }
+
+  if (ordersPersistence && ordersPersistence.ok) {
+    return " Synced the orders to backend SQLite.";
+  }
+
+  return "";
 }
 
 function mergeWithAiProfile(ruleProfile, aiProfile) {

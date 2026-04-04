@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Amazon Cart Reader",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Read the contents of the currently open Amazon cart page.",
   "permissions": [
     "activeTab",

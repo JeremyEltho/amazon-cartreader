@@ -13,6 +13,13 @@
     "http://localhost:3001/api/ai-preference-profile",
     "http://127.0.0.1:3001/api/ai-preference-profile"
   ];
+  const DEFAULT_SAVED_PROFILE_ENDPOINT = "http://localhost:3000/api/order-preference-profile";
+  const FALLBACK_SAVED_PROFILE_ENDPOINTS = [
+    DEFAULT_SAVED_PROFILE_ENDPOINT,
+    "http://127.0.0.1:3000/api/order-preference-profile",
+    "http://localhost:3001/api/order-preference-profile",
+    "http://127.0.0.1:3001/api/order-preference-profile"
+  ];
   const RESPONSE_COLLECTION_KEYS = ["items", "orders", "records", "data"];
   const TOP_ENTRY_LIMIT = 5;
 
@@ -137,8 +144,12 @@
     DEFAULT_ORDER_HISTORY_ENDPOINT,
     FALLBACK_ORDER_HISTORY_ENDPOINTS,
     DEFAULT_AI_PREFERENCE_ENDPOINT,
+    DEFAULT_SAVED_PROFILE_ENDPOINT,
     fetchImportedOrderHistory,
     fetchAiPreferenceProfile,
+    fetchStoredPreferenceProfile,
+    persistImportedOrderHistory,
+    persistPreferenceProfile,
     buildPreferenceProfile
   };
 
@@ -178,7 +189,7 @@
       }
     }
 
-    throw new Error(formatFetchFailureMessage(errors));
+    throw new Error(formatFetchFailureMessage(errors, "order history backend"));
   }
 
   async function fetchAiPreferenceProfile(options) {
@@ -230,7 +241,138 @@
       }
     }
 
-    throw new Error(formatFetchFailureMessage(errors));
+    throw new Error(formatFetchFailureMessage(errors, "AI preference backend"));
+  }
+
+  async function fetchStoredPreferenceProfile(options) {
+    const preferredEndpoint = options && options.endpoint
+      ? options.endpoint
+      : DEFAULT_SAVED_PROFILE_ENDPOINT;
+    const endpointsToTry = buildEndpointCandidates(preferredEndpoint, FALLBACK_SAVED_PROFILE_ENDPOINTS);
+    const errors = [];
+
+    for (const endpoint of endpointsToTry) {
+      try {
+        const response = await fetch(endpoint, {
+          method: "GET",
+          credentials: "include",
+          headers: {
+            Accept: "application/json"
+          }
+        });
+
+        if (!response.ok) {
+          throw await buildHttpError(response);
+        }
+
+        const payload = await response.json();
+        const profile = payload && payload.profile ? payload.profile : payload;
+
+        return {
+          endpoint,
+          profile
+        };
+      } catch (error) {
+        errors.push({
+          endpoint,
+          message: describeFetchFailure(error)
+        });
+      }
+    }
+
+    throw new Error(formatFetchFailureMessage(errors, "stored order preference profile"));
+  }
+
+  async function persistImportedOrderHistory(records, options) {
+    if (!Array.isArray(records) || !records.length) {
+      throw new Error("persistImportedOrderHistory requires a non-empty records array.");
+    }
+
+    const preferredEndpoint = options && options.endpoint
+      ? options.endpoint
+      : DEFAULT_ORDER_HISTORY_ENDPOINT;
+    const endpointsToTry = buildEndpointCandidates(preferredEndpoint);
+    const errors = [];
+    const payload = {
+      records,
+      source: options && options.source ? options.source : "popup"
+    };
+
+    for (const endpoint of endpointsToTry) {
+      try {
+        const response = await fetch(endpoint, {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify(payload)
+        });
+
+        if (!response.ok) {
+          throw await buildHttpError(response);
+        }
+
+        return {
+          endpoint,
+          ...(await response.json())
+        };
+      } catch (error) {
+        errors.push({
+          endpoint,
+          message: describeFetchFailure(error)
+        });
+      }
+    }
+
+    throw new Error(formatFetchFailureMessage(errors, "order history backend"));
+  }
+
+  async function persistPreferenceProfile(profile, options) {
+    if (!profile || typeof profile !== "object") {
+      throw new Error("persistPreferenceProfile requires a profile object.");
+    }
+
+    const preferredEndpoint = options && options.endpoint
+      ? options.endpoint
+      : DEFAULT_SAVED_PROFILE_ENDPOINT;
+    const endpointsToTry = buildEndpointCandidates(preferredEndpoint, FALLBACK_SAVED_PROFILE_ENDPOINTS);
+    const errors = [];
+    const payload = {
+      profile,
+      source: options && options.source ? options.source : "popup"
+    };
+
+    for (const endpoint of endpointsToTry) {
+      try {
+        const response = await fetch(endpoint, {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify(payload)
+        });
+
+        if (!response.ok) {
+          throw await buildHttpError(response);
+        }
+
+        return {
+          endpoint,
+          ...(await response.json())
+        };
+      } catch (error) {
+        errors.push({
+          endpoint,
+          message: describeFetchFailure(error)
+        });
+      }
+    }
+
+    throw new Error(formatFetchFailureMessage(errors, "saved preference profile backend"));
   }
 
   function normalizeTopEntries(arr) {
@@ -748,13 +890,13 @@
     return message;
   }
 
-  function formatFetchFailureMessage(errors) {
+  function formatFetchFailureMessage(errors, subject) {
     if (!errors.length) {
-      return "Order history import failed.";
+      return `${subject || "Order history import"} failed.`;
     }
 
     const attemptedEndpoints = errors.map((entry) => `${entry.endpoint} (${entry.message})`).join("; ");
-    return `Could not reach an order history backend. Tried: ${attemptedEndpoints}`;
+    return `Could not reach a ${subject || "order history backend"}. Tried: ${attemptedEndpoints}`;
   }
 
   async function buildHttpError(response) {
