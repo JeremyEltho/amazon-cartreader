@@ -766,6 +766,7 @@ async function buildProfileFromRecords(records, successDetail) {
   await chrome.storage.local.set({
     [STORAGE_KEYS.orderPreferenceProfile]: currentProfile
   });
+  await tryPersistProfileToBackend(currentProfile, "popup");
   await persistImportState(createImportState(CONNECTION_STATES.PROFILE_READY, successDetail));
   renderProfileSection();
 }

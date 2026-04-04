@@ -1,2 +1,3 @@
-imported-orders.json
+backend/imported-orders.json
+backend/amazon-cart-reader.sqlite
 .env

@@ -162,7 +162,14 @@ const server = http.createServer((request, response) => {
     if (request.method === "POST") {
       readJsonBody(request)
         .then((payload) => {
-          const orders = extractItemsArray(payload);
+          let orders;
+
+          try {
+            orders = extractItemsArray(payload);
+          } catch (parseError) {
+            sendJson(response, 400, { error: `Invalid request body: ${parseError.message}` });
+            return;
+          }
 
           if (!orders.length) {
             sendJson(response, 400, { error: "No order records provided in request body." });
@@ -177,15 +184,15 @@ const server = http.createServer((request, response) => {
                 model: GEMINI_MODEL,
                 generatedAt: new Date().toISOString()
               });
+            })
+            .catch((error) => {
+              sendJson(response, 502, {
+                error: `Gemini preference extraction failed: ${error.message}`
+              });
             });
         })
         .catch((error) => {
           sendJson(response, 400, { error: `Invalid request body: ${error.message}` });
-        })
-        .catch((error) => {
-          sendJson(response, 502, {
-            error: `Gemini preference extraction failed: ${error.message}`
-          });
         });
       return;
     }
