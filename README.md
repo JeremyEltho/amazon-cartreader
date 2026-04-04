@@ -11,10 +11,10 @@ Chrome Manifest V3 extension that imports normalized Amazon order history from a
 
 ## Use
 
-1. Create `imported-orders.json` in this folder by copying `imported-orders.example.json` and replacing it with your real normalized order records.
+1. Create `imported-orders.json` in this folder only if you have real normalized order records to provide (do not use placeholder/example data for profile generation).
 2. Run `npm start` in this folder to launch the local backend at `http://localhost:3000/api/imported-orders`.
 3. Open the extension popup.
-4. Click `Connect order history` to import past orders and build the local preference profile in `chrome.storage.local`.
+4. On Amazon order history pages, click `Collect orders from this page` and then build the profile from collected orders. Use backend import only with real order data.
 5. Review the completion summary, including indexed orders and top colors, sizes, flavors, scents, categories, and brands.
 6. Save your preferred shoe size in the popup. The extension defaults to `9`.
 7. Open your Amazon.com cart in a browser tab.
@@ -55,7 +55,13 @@ The backend uses `gemini-2.5-flash-lite` (cheapest model) to extract preference 
 
 **Setup:**
 
-Set the `GEMINI_API_KEY` environment variable before starting the backend:
+Store your key locally in a `.env` file (git-ignored):
+
+```bash
+cp .env.example .env
+```
+
+Then set `GEMINI_API_KEY` in `.env` (or export it in your shell) before starting the backend:
 
 ```
 GEMINI_API_KEY=your-key npm start
@@ -65,10 +71,10 @@ If the AI endpoint is unreachable or the key is missing, the extension silently 
 
 **Endpoints:**
 
-| Path | Description |
-|---|---|
-| `GET /api/health` | Server status |
-| `GET /api/imported-orders` | Raw normalized order records from `imported-orders.json` |
+| Path                             | Description                                              |
+| -------------------------------- | -------------------------------------------------------- |
+| `GET /api/health`                | Server status                                            |
+| `GET /api/imported-orders`       | Raw normalized order records from `imported-orders.json` |
 | `GET /api/ai-preference-profile` | Gemini-extracted preferences (requires `GEMINI_API_KEY`) |
 
 ## Notes

@@ -46,7 +46,7 @@ const CONNECTION_STATE_COPY = {
   [CONNECTION_STATES.NOT_CONNECTED]: {
     label: "not connected",
     tone: "not-connected",
-    detail: "Connect order history to build your local preference profile."
+    detail: "Collect real orders from Amazon history or connect a real backend dataset."
   },
   [CONNECTION_STATES.CONNECTING]: {
     label: "connecting",
@@ -142,6 +142,34 @@ async function handleConnectOrders() {
     await persistImportState(createImportState(CONNECTION_STATES.CONNECTING));
     renderProfileSection();
 
+    if (currentScrapedOrders.length) {
+      await buildProfileFromRecords(
+        currentScrapedOrders,
+        `Profile ready. Indexed ${currentScrapedOrders.length} scraped order record${currentScrapedOrders.length === 1 ? "" : "s"} from Amazon order history and stored the preference profile locally.`
+      );
+      return;
+    }
+
+    const tab = await getActiveTab();
+
+    if (tab && tab.id && tab.url && isAmazonOrderHistoryUrl(tab.url)) {
+      const payload = await scrapeOrdersFromTab(tab.id);
+
+      if (payload.success && payload.records.length) {
+        currentScrapedOrders = mergeScrapedOrders(currentScrapedOrders, payload.records);
+        await chrome.storage.local.set({
+          [STORAGE_KEYS.scrapedOrdersBuffer]: currentScrapedOrders
+        });
+        renderScraperPanel(tab);
+
+        await buildProfileFromRecords(
+          currentScrapedOrders,
+          `Profile ready. Indexed ${currentScrapedOrders.length} scraped order record${currentScrapedOrders.length === 1 ? "" : "s"} from Amazon order history and stored the preference profile locally.`
+        );
+        return;
+      }
+    }
+
     const importResult = await window.AmazonOrderProfile.fetchImportedOrderHistory();
     const importedItems = importResult.records;
 
@@ -155,31 +183,20 @@ async function handleConnectOrders() {
       return;
     }
 
-    await persistImportState(createImportState(
-      CONNECTION_STATES.INDEXING_ORDERS,
-      `Indexing ${importedItems.length} imported order record${importedItems.length === 1 ? "" : "s"}…`
-    ));
-    renderProfileSection();
-    await waitForUiTick();
-
-    currentProfile = window.AmazonOrderProfile.buildPreferenceProfile(importedItems);
-
-    // Try AI-enhanced preference extraction — best-effort, degrades gracefully.
-    try {
-      const aiProfile = await window.AmazonOrderProfile.fetchAiPreferenceProfile();
-      currentProfile = mergeWithAiProfile(currentProfile, aiProfile);
-    } catch (_aiError) {
-      // AI endpoint unavailable — keep rule-based profile as-is.
+    if (looksLikeExampleData(importedItems)) {
+      await persistImportState(createImportState(
+        CONNECTION_STATES.FAILED,
+        "The connected dataset looks like placeholder example data.",
+        "Use the Amazon orders page and click Collect orders from this page to build a profile from real history."
+      ));
+      renderProfileSection();
+      return;
     }
 
-    await chrome.storage.local.set({
-      [STORAGE_KEYS.orderPreferenceProfile]: currentProfile
-    });
-    await persistImportState(createImportState(
-      CONNECTION_STATES.PROFILE_READY,
-      `Profile ready. Indexed ${currentProfile.orderCount} order${currentProfile.orderCount === 1 ? "" : "s"} from ${importResult.endpoint} and stored the preference profile locally.`
-    ));
-    renderProfileSection();
+    await buildProfileFromRecords(
+      importedItems,
+      `Profile ready. Indexed ${importedItems.length} imported order record${importedItems.length === 1 ? "" : "s"} from ${importResult.endpoint} and stored the preference profile locally.`
+    );
   } catch (error) {
     await persistImportState(createImportState(
       CONNECTION_STATES.FAILED,
@@ -202,17 +219,7 @@ async function handleScrapeCurrentPage() {
       return;
     }
 
-    await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      files: ["orders-scraper.js"]
-    });
-
-    const results = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: () => window.__amazonOrdersScrapeCurrentPage()
-    });
-
-    const payload = results && results[0] ? results[0].result : null;
+    const payload = await scrapeOrdersFromTab(tab.id);
 
     if (!payload || !payload.success) {
       scraperStatusEl.textContent = payload && payload.error
@@ -226,7 +233,7 @@ async function handleScrapeCurrentPage() {
       return;
     }
 
-    currentScrapedOrders = [...currentScrapedOrders, ...payload.records];
+    currentScrapedOrders = mergeScrapedOrders(currentScrapedOrders, payload.records);
 
     await chrome.storage.local.set({
       [STORAGE_KEYS.scrapedOrdersBuffer]: currentScrapedOrders
@@ -249,33 +256,10 @@ async function handleBuildFromScraped() {
   buildScrapedButtonEl.disabled = true;
 
   try {
-    await persistImportState(createImportState(
-      CONNECTION_STATES.INDEXING_ORDERS,
-      `Indexing ${currentScrapedOrders.length} scraped order record${currentScrapedOrders.length === 1 ? "" : "s"}…`
-    ));
-    renderProfileSection();
-    await waitForUiTick();
-
-    currentProfile = window.AmazonOrderProfile.buildPreferenceProfile(currentScrapedOrders);
-
-    // Send scraped records to server for Gemini preference extraction.
-    try {
-      const aiProfile = await window.AmazonOrderProfile.fetchAiPreferenceProfile({
-        records: currentScrapedOrders
-      });
-      currentProfile = mergeWithAiProfile(currentProfile, aiProfile);
-    } catch (_aiError) {
-      // AI unavailable — keep rule-based profile.
-    }
-
-    await chrome.storage.local.set({
-      [STORAGE_KEYS.orderPreferenceProfile]: currentProfile
-    });
-    await persistImportState(createImportState(
-      CONNECTION_STATES.PROFILE_READY,
-      `Profile ready. Indexed ${currentProfile.orderCount} order${currentProfile.orderCount === 1 ? "" : "s"} from scraped Amazon order history.`
-    ));
-    renderProfileSection();
+    await buildProfileFromRecords(
+      currentScrapedOrders,
+      `Profile ready. Indexed ${currentScrapedOrders.length} scraped order record${currentScrapedOrders.length === 1 ? "" : "s"} from Amazon order history and stored the preference profile locally.`
+    );
   } catch (error) {
     await persistImportState(createImportState(
       CONNECTION_STATES.FAILED,
@@ -689,4 +673,86 @@ function waitForUiTick() {
   return new Promise((resolve) => {
     window.setTimeout(resolve, 50);
   });
+}
+
+async function scrapeOrdersFromTab(tabId) {
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    files: ["orders-scraper.js"]
+  });
+
+  const results = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: () => window.__amazonOrdersScrapeCurrentPage()
+  });
+
+  return results && results[0] ? results[0].result : null;
+}
+
+async function buildProfileFromRecords(records, successDetail) {
+  await persistImportState(createImportState(
+    CONNECTION_STATES.INDEXING_ORDERS,
+    `Indexing ${records.length} order record${records.length === 1 ? "" : "s"}…`
+  ));
+  renderProfileSection();
+  await waitForUiTick();
+
+  currentProfile = window.AmazonOrderProfile.buildPreferenceProfile(records);
+
+  try {
+    const aiProfile = await window.AmazonOrderProfile.fetchAiPreferenceProfile({
+      records
+    });
+    currentProfile = mergeWithAiProfile(currentProfile, aiProfile);
+  } catch (_aiError) {
+    // AI unavailable — keep rule-based profile.
+  }
+
+  await chrome.storage.local.set({
+    [STORAGE_KEYS.orderPreferenceProfile]: currentProfile
+  });
+  await persistImportState(createImportState(CONNECTION_STATES.PROFILE_READY, successDetail));
+  renderProfileSection();
+}
+
+function mergeScrapedOrders(existing, incoming) {
+  const merged = [];
+  const seen = new Set();
+
+  for (const record of [...existing, ...incoming]) {
+    const key = [
+      String(record && record.orderId ? record.orderId : ""),
+      String(record && record.asin ? record.asin : ""),
+      String(record && record.productTitle ? record.productTitle : "")
+    ].join("::");
+
+    if (!key || seen.has(key)) {
+      continue;
+    }
+
+    seen.add(key);
+    merged.push(record);
+  }
+
+  return merged;
+}
+
+function looksLikeExampleData(records) {
+  if (!Array.isArray(records) || !records.length) {
+    return false;
+  }
+
+  const amazonOrderIdPattern = /^\d{3}-\d{7}-\d{7}$/;
+  const exampleOrderIdPattern = /^ORDER-\d+$/i;
+  const exampleCount = records.filter((record) => {
+    const orderId = String(record && record.orderId ? record.orderId : "").trim();
+
+    if (!orderId) {
+      return false;
+    }
+
+    return exampleOrderIdPattern.test(orderId) && !amazonOrderIdPattern.test(orderId);
+  }).length;
+
+  return exampleCount >= Math.ceil(records.length * 0.8);
 }
