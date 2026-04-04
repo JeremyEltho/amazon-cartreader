@@ -1,0 +1,57 @@
+# Amazon Cart Reader
+
+Chrome Manifest V3 extension that imports normalized Amazon order history from a backend, builds a local preference profile, and reads the contents of the currently open Amazon.com cart page.
+
+## Load in Chrome
+
+1. Open `chrome://extensions`.
+2. Enable Developer mode.
+3. Click Load unpacked.
+4. Select this folder: `/Users/Projects/amazon-cartreader`.
+
+## Use
+
+1. Start a backend that serves normalized order-history records at `http://localhost:3000/api/imported-orders`.
+2. Open the extension popup.
+3. Click `Connect order history` to import past orders and build the local preference profile in `chrome.storage.local`.
+4. Review the completion summary, including indexed orders and top colors, sizes, flavors, scents, categories, and brands.
+5. Save your preferred shoe size in the popup. The extension defaults to `9`.
+6. Open your Amazon.com cart in a browser tab.
+7. Review the parsed item titles, prices, quantities, and subtotal in the popup.
+8. If a cart item looks like footwear and its parsed size is not your saved size, the cart page shows an automatic warning modal and the popup shows the same warning state.
+
+## Backend Contract
+
+The popup expects the backend to return either:
+
+- A raw array of `ImportedOrderItem` objects
+- An object with an `items`, `orders`, `records`, or `data` array
+
+Each imported item should follow this shape:
+
+```ts
+type ImportedOrderItem = {
+  orderId: string;
+  orderDate: string;
+  productTitle: string;
+  asin?: string;
+  category?: string;
+  brand?: string;
+  variantText?: string;
+  quantity: number;
+  unitPrice?: number;
+  currency?: string;
+  returned?: boolean;
+  returnReason?: string | null;
+};
+```
+
+The import pipeline infers colors, sizes, flavors, scents, pack counts, category, brand, price bucket, and repeat purchase count using extensible parsing rules plus token-based fallbacks.
+
+## Notes
+
+- The extension only reads the active `amazon.com` cart tab for live cart parsing.
+- Order-history import uses `http://localhost:3000/api/imported-orders` by default and requires the matching host permission in the manifest.
+- Preferred shoe size is stored locally using Chrome extension storage.
+- The generated order preference profile is stored locally in `chrome.storage.local`.
+- DOM selectors are defensive, but Amazon markup changes can require updates.

@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Amazon Cart Reader</title>
+    <link rel="stylesheet" href="popup.css">
+  </head>
+  <body>
+    <main class="popup">
+      <header class="popup__header">
+        <p class="eyebrow">Amazon Cart Reader</p>
+        <h1>Return profile + cart check</h1>
+        <p class="subtitle">Build a local preference profile from past orders, then inspect the live Amazon cart.</p>
+      </header>
+
+      <section class="profile-panel">
+        <div id="welcome-panel" class="profile-panel__welcome">
+          <p class="profile-panel__eyebrow">Startup</p>
+          <h2>Personalize return prediction</h2>
+          <p class="profile-panel__copy">
+            On first run, connect your normalized Amazon order history so the extension can index colors,
+            sizes, flavors, scents, pack counts, brands, and categories, then store the preference profile locally.
+          </p>
+        </div>
+
+        <div class="profile-panel__state">
+          <span id="connection-state-badge" class="state-badge state-badge--not-connected">not connected</span>
+          <p id="connection-state-detail" class="profile-panel__detail">
+            Connect order history to build your local preference profile.
+          </p>
+          <button id="connect-orders-button" class="profile-panel__button" type="button">Connect order history</button>
+        </div>
+
+        <section id="profile-summary-panel" class="profile-summary" hidden>
+          <div class="profile-summary__grid">
+            <div>
+              <p class="summary__label">Orders indexed</p>
+              <p id="profile-order-count" class="summary__value">0</p>
+            </div>
+            <div>
+              <p class="summary__label">Line items</p>
+              <p id="profile-line-item-count" class="summary__value">0</p>
+            </div>
+            <div>
+              <p class="summary__label">Profile updated</p>
+              <p id="profile-updated-at" class="summary__value">-</p>
+            </div>
+          </div>
+
+          <div class="profile-summary__lists">
+            <div class="profile-list">
+              <p class="profile-list__label">Top colors</p>
+              <p id="profile-top-colors" class="profile-list__value">-</p>
+            </div>
+            <div class="profile-list">
+              <p class="profile-list__label">Top sizes</p>
+              <p id="profile-top-sizes" class="profile-list__value">-</p>
+            </div>
+            <div class="profile-list">
+              <p class="profile-list__label">Top flavors</p>
+              <p id="profile-top-flavors" class="profile-list__value">-</p>
+            </div>
+            <div class="profile-list">
+              <p class="profile-list__label">Top scents</p>
+              <p id="profile-top-scents" class="profile-list__value">-</p>
+            </div>
+            <div class="profile-list">
+              <p class="profile-list__label">Top categories</p>
+              <p id="profile-top-categories" class="profile-list__value">-</p>
+            </div>
+            <div class="profile-list">
+              <p class="profile-list__label">Top brands</p>
+              <p id="profile-top-brands" class="profile-list__value">-</p>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <section class="preferences">
+        <div>
+          <p class="preferences__label">Preferred shoe size</p>
+          <p class="preferences__hint">Saved locally in the extension. Shoe items with another parsed size get flagged.</p>
+        </div>
+        <form id="size-form" class="preferences__form">
+          <input
+            id="shoe-size-input"
+            class="preferences__input"
+            type="text"
+            inputmode="text"
+            autocomplete="off"
+            placeholder="9"
+            aria-label="Preferred shoe size"
+          >
+          <button class="preferences__button" type="submit">Save</button>
+        </form>
+      </section>
+
+      <section class="cart-panel">
+        <div class="cart-panel__header">
+          <p class="profile-panel__eyebrow">Live cart scan</p>
+          <h2 class="cart-panel__title">Current Amazon cart</h2>
+        </div>
+
+        <section id="status" class="status status--loading">
+          Reading the current tab…
+        </section>
+
+        <section id="summary" class="summary" hidden>
+          <div>
+            <p class="summary__label">Subtotal</p>
+            <p id="subtotal" class="summary__value">-</p>
+          </div>
+          <div>
+            <p class="summary__label">Items</p>
+            <p id="item-count" class="summary__value">0</p>
+          </div>
+          <div>
+            <p class="summary__label">Warnings</p>
+            <p id="warning-count" class="summary__value">0</p>
+          </div>
+        </section>
+
+        <ul id="cart-items" class="items" hidden></ul>
+
+        <footer id="meta" class="meta" hidden></footer>
+      </section>
+    </main>
+
+    <script src="order-profile.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>
