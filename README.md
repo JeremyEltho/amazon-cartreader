@@ -11,14 +11,15 @@ Chrome Manifest V3 extension that imports normalized Amazon order history from a
 
 ## Use
 
-1. Run `npm start` in this folder to launch the local backend at `http://localhost:3000/api/imported-orders`.
-2. Open the extension popup.
-3. Click `Connect order history` to import past orders and build the local preference profile in `chrome.storage.local`.
-4. Review the completion summary, including indexed orders and top colors, sizes, flavors, scents, categories, and brands.
-5. Save your preferred shoe size in the popup. The extension defaults to `9`.
-6. Open your Amazon.com cart in a browser tab.
-7. Review the parsed item titles, prices, quantities, and subtotal in the popup.
-8. If a cart item looks like footwear and its parsed size is not your saved size, the cart page shows an automatic warning modal and the popup shows the same warning state.
+1. Create `imported-orders.json` in this folder by copying `imported-orders.example.json` and replacing it with your real normalized order records.
+2. Run `npm start` in this folder to launch the local backend at `http://localhost:3000/api/imported-orders`.
+3. Open the extension popup.
+4. Click `Connect order history` to import past orders and build the local preference profile in `chrome.storage.local`.
+5. Review the completion summary, including indexed orders and top colors, sizes, flavors, scents, categories, and brands.
+6. Save your preferred shoe size in the popup. The extension defaults to `9`.
+7. Open your Amazon.com cart in a browser tab.
+8. Review the parsed item titles, prices, quantities, and subtotal in the popup.
+9. If a cart item looks like footwear and its parsed size is not your saved size, the cart page shows an automatic warning modal and the popup shows the same warning state.
 
 ## Backend Contract
 
@@ -48,10 +49,33 @@ type ImportedOrderItem = {
 
 The import pipeline infers colors, sizes, flavors, scents, pack counts, category, brand, price bucket, and repeat purchase count using extensible parsing rules plus token-based fallbacks.
 
+## AI Preference Extraction (Gemini Flash)
+
+The backend uses `gemini-2.5-flash-lite` (cheapest model) to extract preference signals from your order history. After the rule-based profile is built in the popup, the extension also calls `/api/ai-preference-profile` and merges the AI-detected top colors, sizes, flavors, scents, categories, and brands into the stored profile.
+
+**Setup:**
+
+Set the `GEMINI_API_KEY` environment variable before starting the backend:
+
+```
+GEMINI_API_KEY=your-key npm start
+```
+
+If the AI endpoint is unreachable or the key is missing, the extension silently falls back to the rule-based profile — no error is shown to the user.
+
+**Endpoints:**
+
+| Path | Description |
+|---|---|
+| `GET /api/health` | Server status |
+| `GET /api/imported-orders` | Raw normalized order records from `imported-orders.json` |
+| `GET /api/ai-preference-profile` | Gemini-extracted preferences (requires `GEMINI_API_KEY`) |
+
 ## Notes
 
 - The extension only reads the active `amazon.com` cart tab for live cart parsing.
-- `npm start` launches a zero-dependency sample backend that serves 184 normalized order records for local testing.
+- `npm start` launches a zero-dependency backend that serves `imported-orders.json` if present.
+- No fake order history is returned unless you explicitly start the server with `USE_SAMPLE_DATA=true npm start`.
 - Order-history import tries `http://localhost:3000/api/imported-orders` first, then common localhost fallbacks such as `127.0.0.1:3000` and port `3001`.
 - Preferred shoe size is stored locally using Chrome extension storage.
 - The generated order preference profile is stored locally in `chrome.storage.local`.

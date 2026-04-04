@@ -1,0 +1,58 @@
+[
+  {
+    "orderId": "ORDER-1001",
+    "orderDate": "2025-01-10T18:30:00.000Z",
+    "productTitle": "Protein Powder Vanilla 2 lb",
+    "asin": "B0VANILLA1",
+    "category": "supplements",
+    "brand": "peak fuel",
+    "variantText": "Flavor: Vanilla | Pack of 1",
+    "quantity": 1,
+    "unitPrice": 39.99,
+    "currency": "USD",
+    "returned": false,
+    "returnReason": null
+  },
+  {
+    "orderId": "ORDER-1002",
+    "orderDate": "2025-01-14T18:30:00.000Z",
+    "productTitle": "Men's Running Shoe Black 10.5",
+    "asin": "B0BLACK105",
+    "category": "shoes",
+    "brand": "stridehouse",
+    "variantText": "Color: Black | Size: 10.5",
+    "quantity": 1,
+    "unitPrice": 89.99,
+    "currency": "USD",
+    "returned": true,
+    "returnReason": "Too small"
+  },
+  {
+    "orderId": "ORDER-1003",
+    "orderDate": "2025-01-18T18:30:00.000Z",
+    "productTitle": "Crewneck Tee Blue Medium",
+    "asin": "B0BLUEMED1",
+    "category": "apparel",
+    "brand": "everyday supply",
+    "variantText": "Color: Blue | Size: Medium",
+    "quantity": 2,
+    "unitPrice": 18.5,
+    "currency": "USD",
+    "returned": false,
+    "returnReason": null
+  },
+  {
+    "orderId": "ORDER-1004",
+    "orderDate": "2025-01-22T18:30:00.000Z",
+    "productTitle": "Face Wash Fragrance Free",
+    "asin": "B0FACEFREE",
+    "category": "skincare",
+    "brand": "clearform",
+    "variantText": "Scent: Fragrance Free",
+    "quantity": 1,
+    "unitPrice": 12.99,
+    "currency": "USD",
+    "returned": false,
+    "returnReason": null
+  }
+]

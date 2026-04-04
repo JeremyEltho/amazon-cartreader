@@ -131,6 +131,16 @@ async function handleConnectOrders() {
     const importResult = await window.AmazonOrderProfile.fetchImportedOrderHistory();
     const importedItems = importResult.records;
 
+    if (!importedItems.length) {
+      await persistImportState(createImportState(
+        CONNECTION_STATES.FAILED,
+        "The order history connection failed.",
+        `The backend at ${importResult.endpoint} returned 0 order records. Populate imported-orders.json with your normalized order data and retry.`
+      ));
+      renderProfileSection();
+      return;
+    }
+
     await persistImportState(createImportState(
       CONNECTION_STATES.INDEXING_ORDERS,
       `Indexing ${importedItems.length} imported order record${importedItems.length === 1 ? "" : "s"}…`
@@ -139,6 +149,14 @@ async function handleConnectOrders() {
     await waitForUiTick();
 
     currentProfile = window.AmazonOrderProfile.buildPreferenceProfile(importedItems);
+
+    // Try AI-enhanced preference extraction — best-effort, degrades gracefully.
+    try {
+      const aiProfile = await window.AmazonOrderProfile.fetchAiPreferenceProfile();
+      currentProfile = mergeWithAiProfile(currentProfile, aiProfile);
+    } catch (_aiError) {
+      // AI endpoint unavailable — keep rule-based profile as-is.
+    }
 
     await chrome.storage.local.set({
       [STORAGE_KEYS.orderPreferenceProfile]: currentProfile
@@ -462,6 +480,22 @@ function clearCartResults() {
   cartItemsEl.hidden = true;
   metaEl.hidden = true;
   cartItemsEl.innerHTML = "";
+}
+
+function mergeWithAiProfile(ruleProfile, aiProfile) {
+  const pick = (aiList, ruleList) => (aiList && aiList.length ? aiList : ruleList);
+
+  return {
+    ...ruleProfile,
+    topColors: pick(aiProfile.topColors, ruleProfile.topColors),
+    topSizes: pick(aiProfile.topSizes, ruleProfile.topSizes),
+    topFlavors: pick(aiProfile.topFlavors, ruleProfile.topFlavors),
+    topScents: pick(aiProfile.topScents, ruleProfile.topScents),
+    topCategories: pick(aiProfile.topCategories, ruleProfile.topCategories),
+    topBrands: pick(aiProfile.topBrands, ruleProfile.topBrands),
+    aiEnhanced: true,
+    aiModel: aiProfile.model || ""
+  };
 }
 
 function formatTopEntryList(entries) {

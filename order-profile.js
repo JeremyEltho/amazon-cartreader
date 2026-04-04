@@ -6,6 +6,13 @@
     "http://localhost:3001/api/imported-orders",
     "http://127.0.0.1:3001/api/imported-orders"
   ];
+  const DEFAULT_AI_PREFERENCE_ENDPOINT = "http://localhost:3000/api/ai-preference-profile";
+  const FALLBACK_AI_PREFERENCE_ENDPOINTS = [
+    DEFAULT_AI_PREFERENCE_ENDPOINT,
+    "http://127.0.0.1:3000/api/ai-preference-profile",
+    "http://localhost:3001/api/ai-preference-profile",
+    "http://127.0.0.1:3001/api/ai-preference-profile"
+  ];
   const RESPONSE_COLLECTION_KEYS = ["items", "orders", "records", "data"];
   const TOP_ENTRY_LIMIT = 5;
 
@@ -129,7 +136,9 @@
   global.AmazonOrderProfile = {
     DEFAULT_ORDER_HISTORY_ENDPOINT,
     FALLBACK_ORDER_HISTORY_ENDPOINTS,
+    DEFAULT_AI_PREFERENCE_ENDPOINT,
     fetchImportedOrderHistory,
+    fetchAiPreferenceProfile,
     buildPreferenceProfile
   };
 
@@ -151,7 +160,7 @@
         });
 
         if (!response.ok) {
-          throw new Error(`Backend request failed with status ${response.status}.`);
+          throw await buildHttpError(response);
         }
 
         const payload = await response.json();
@@ -170,6 +179,62 @@
     }
 
     throw new Error(formatFetchFailureMessage(errors));
+  }
+
+  async function fetchAiPreferenceProfile(options) {
+    const preferredEndpoint = options && options.endpoint
+      ? options.endpoint
+      : DEFAULT_AI_PREFERENCE_ENDPOINT;
+    const endpointsToTry = buildEndpointCandidates(preferredEndpoint, FALLBACK_AI_PREFERENCE_ENDPOINTS);
+    const errors = [];
+
+    for (const endpoint of endpointsToTry) {
+      try {
+        const response = await fetch(endpoint, {
+          method: "GET",
+          credentials: "include",
+          headers: {
+            Accept: "application/json"
+          }
+        });
+
+        if (!response.ok) {
+          throw await buildHttpError(response);
+        }
+
+        const payload = await response.json();
+
+        return {
+          endpoint,
+          topColors: normalizeTopEntries(payload.topColors),
+          topSizes: normalizeTopEntries(payload.topSizes),
+          topFlavors: normalizeTopEntries(payload.topFlavors),
+          topScents: normalizeTopEntries(payload.topScents),
+          topCategories: normalizeTopEntries(payload.topCategories),
+          topBrands: normalizeTopEntries(payload.topBrands),
+          source: payload.source || "ai",
+          model: payload.model || "",
+          generatedAt: payload.generatedAt || new Date().toISOString()
+        };
+      } catch (error) {
+        errors.push({
+          endpoint,
+          message: describeFetchFailure(error)
+        });
+      }
+    }
+
+    throw new Error(formatFetchFailureMessage(errors));
+  }
+
+  function normalizeTopEntries(arr) {
+    if (!Array.isArray(arr)) {
+      return [];
+    }
+
+    return arr
+      .filter((entry) => entry && typeof entry.value === "string" && entry.value)
+      .map((entry) => ({ value: entry.value, count: Number(entry.count) || 1 }));
   }
 
   function buildPreferenceProfile(importedItems) {
@@ -387,7 +452,10 @@
   }
 
   function inferScents(context) {
-    const explicitScent = context.combined.match(/\b(?:scent|fragrance)\s*[:\-]?\s*([a-z][a-z\s-]{2,24})\b/i);
+    // Prefer variantText for explicit label extraction — avoids cross-contamination
+    // when title and variantText are concatenated (e.g. "…Fragrance Free Scent: Fragrance Free").
+    const explicitSearchText = context.variantLower || context.combined;
+    const explicitScent = explicitSearchText.match(/\b(?:scent|fragrance)\s*[:\-]?\s*([a-z][a-z\s-]{2,24})\b/i);
     const matches = context.scentContext ? matchRules(context.combined, SCENT_RULES) : [];
 
     if (explicitScent && explicitScent[1]) {
@@ -655,8 +723,8 @@
     return new Set(values.filter(Boolean)).size;
   }
 
-  function buildEndpointCandidates(preferredEndpoint) {
-    const candidates = [preferredEndpoint, ...FALLBACK_ORDER_HISTORY_ENDPOINTS];
+  function buildEndpointCandidates(preferredEndpoint, fallbacks) {
+    const candidates = [preferredEndpoint, ...(fallbacks || FALLBACK_ORDER_HISTORY_ENDPOINTS)];
     return Array.from(new Set(candidates.filter(Boolean)));
   }
 
@@ -681,5 +749,22 @@
 
     const attemptedEndpoints = errors.map((entry) => `${entry.endpoint} (${entry.message})`).join("; ");
     return `Could not reach an order history backend. Tried: ${attemptedEndpoints}`;
+  }
+
+  async function buildHttpError(response) {
+    let bodyMessage = "";
+
+    try {
+      const payload = await response.json();
+      bodyMessage = payload && (payload.error || payload.note) ? `${payload.error || payload.note}` : "";
+    } catch (error) {
+      bodyMessage = "";
+    }
+
+    return new Error(
+      bodyMessage
+        ? `Backend request failed with status ${response.status}: ${bodyMessage}`
+        : `Backend request failed with status ${response.status}.`
+    );
   }
 })(window);
