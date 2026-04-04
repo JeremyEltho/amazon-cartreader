@@ -1,5 +1,11 @@
 (function attachOrderProfileEngine(global) {
   const DEFAULT_ORDER_HISTORY_ENDPOINT = "http://localhost:3000/api/imported-orders";
+  const FALLBACK_ORDER_HISTORY_ENDPOINTS = [
+    DEFAULT_ORDER_HISTORY_ENDPOINT,
+    "http://127.0.0.1:3000/api/imported-orders",
+    "http://localhost:3001/api/imported-orders",
+    "http://127.0.0.1:3001/api/imported-orders"
+  ];
   const RESPONSE_COLLECTION_KEYS = ["items", "orders", "records", "data"];
   const TOP_ENTRY_LIMIT = 5;
 
@@ -122,30 +128,48 @@
 
   global.AmazonOrderProfile = {
     DEFAULT_ORDER_HISTORY_ENDPOINT,
+    FALLBACK_ORDER_HISTORY_ENDPOINTS,
     fetchImportedOrderHistory,
     buildPreferenceProfile
   };
 
   async function fetchImportedOrderHistory(options) {
-    const endpoint = options && options.endpoint
+    const preferredEndpoint = options && options.endpoint
       ? options.endpoint
       : DEFAULT_ORDER_HISTORY_ENDPOINT;
-    const response = await fetch(endpoint, {
-      method: "GET",
-      credentials: "include",
-      headers: {
-        Accept: "application/json"
-      }
-    });
+    const endpointsToTry = buildEndpointCandidates(preferredEndpoint);
+    const errors = [];
 
-    if (!response.ok) {
-      throw new Error(`Backend request failed with status ${response.status}.`);
+    for (const endpoint of endpointsToTry) {
+      try {
+        const response = await fetch(endpoint, {
+          method: "GET",
+          credentials: "include",
+          headers: {
+            Accept: "application/json"
+          }
+        });
+
+        if (!response.ok) {
+          throw new Error(`Backend request failed with status ${response.status}.`);
+        }
+
+        const payload = await response.json();
+        const records = extractImportedOrderItems(payload);
+
+        return {
+          endpoint,
+          records: records.map((record, index) => sanitizeImportedOrderItem(record, index))
+        };
+      } catch (error) {
+        errors.push({
+          endpoint,
+          message: describeFetchFailure(error)
+        });
+      }
     }
 
-    const payload = await response.json();
-    const records = extractImportedOrderItems(payload);
-
-    return records.map((record, index) => sanitizeImportedOrderItem(record, index));
+    throw new Error(formatFetchFailureMessage(errors));
   }
 
   function buildPreferenceProfile(importedItems) {
@@ -629,5 +653,33 @@
 
   function countUniqueValues(values) {
     return new Set(values.filter(Boolean)).size;
+  }
+
+  function buildEndpointCandidates(preferredEndpoint) {
+    const candidates = [preferredEndpoint, ...FALLBACK_ORDER_HISTORY_ENDPOINTS];
+    return Array.from(new Set(candidates.filter(Boolean)));
+  }
+
+  function describeFetchFailure(error) {
+    if (!error) {
+      return "Unknown fetch failure.";
+    }
+
+    const message = error && error.message ? error.message : String(error);
+
+    if (/failed to fetch/i.test(message)) {
+      return "The browser could not reach the backend.";
+    }
+
+    return message;
+  }
+
+  function formatFetchFailureMessage(errors) {
+    if (!errors.length) {
+      return "Order history import failed.";
+    }
+
+    const attemptedEndpoints = errors.map((entry) => `${entry.endpoint} (${entry.message})`).join("; ");
+    return `Could not reach an order history backend. Tried: ${attemptedEndpoints}`;
   }
 })(window);

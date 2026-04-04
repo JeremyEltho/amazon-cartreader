@@ -11,7 +11,7 @@ Chrome Manifest V3 extension that imports normalized Amazon order history from a
 
 ## Use
 
-1. Start a backend that serves normalized order-history records at `http://localhost:3000/api/imported-orders`.
+1. Run `npm start` in this folder to launch the local backend at `http://localhost:3000/api/imported-orders`.
 2. Open the extension popup.
 3. Click `Connect order history` to import past orders and build the local preference profile in `chrome.storage.local`.
 4. Review the completion summary, including indexed orders and top colors, sizes, flavors, scents, categories, and brands.
@@ -51,7 +51,8 @@ The import pipeline infers colors, sizes, flavors, scents, pack counts, category
 ## Notes
 
 - The extension only reads the active `amazon.com` cart tab for live cart parsing.
-- Order-history import uses `http://localhost:3000/api/imported-orders` by default and requires the matching host permission in the manifest.
+- `npm start` launches a zero-dependency sample backend that serves 184 normalized order records for local testing.
+- Order-history import tries `http://localhost:3000/api/imported-orders` first, then common localhost fallbacks such as `127.0.0.1:3000` and port `3001`.
 - Preferred shoe size is stored locally using Chrome extension storage.
 - The generated order preference profile is stored locally in `chrome.storage.local`.
 - DOM selectors are defensive, but Amazon markup changes can require updates.

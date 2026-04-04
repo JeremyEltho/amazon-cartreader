@@ -128,7 +128,8 @@ async function handleConnectOrders() {
     await persistImportState(createImportState(CONNECTION_STATES.CONNECTING));
     renderProfileSection();
 
-    const importedItems = await window.AmazonOrderProfile.fetchImportedOrderHistory();
+    const importResult = await window.AmazonOrderProfile.fetchImportedOrderHistory();
+    const importedItems = importResult.records;
 
     await persistImportState(createImportState(
       CONNECTION_STATES.INDEXING_ORDERS,
@@ -144,7 +145,7 @@ async function handleConnectOrders() {
     });
     await persistImportState(createImportState(
       CONNECTION_STATES.PROFILE_READY,
-      `Profile ready. Indexed ${currentProfile.orderCount} order${currentProfile.orderCount === 1 ? "" : "s"} and stored the preference profile locally.`
+      `Profile ready. Indexed ${currentProfile.orderCount} order${currentProfile.orderCount === 1 ? "" : "s"} from ${importResult.endpoint} and stored the preference profile locally.`
     ));
     renderProfileSection();
   } catch (error) {

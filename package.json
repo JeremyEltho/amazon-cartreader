@@ -1,0 +1,9 @@
+{
+  "name": "amazon-cart-reader",
+  "version": "1.0.2",
+  "private": true,
+  "description": "Local backend and Chrome extension files for Amazon Cart Reader.",
+  "scripts": {
+    "start": "node server.js"
+  }
+}
