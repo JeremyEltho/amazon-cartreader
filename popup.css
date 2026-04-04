@@ -361,3 +361,43 @@ body {
   color: #52606d;
   font-size: 12px;
 }
+
+.scraper-panel {
+  display: grid;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(31, 41, 51, 0.08);
+}
+
+.scraper-panel__count {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: #1b4332;
+}
+
+.scraper-panel__actions {
+  display: grid;
+  gap: 8px;
+}
+
+.profile-panel__button--secondary {
+  background: #e7f7ee;
+  color: #1b4332;
+}
+
+.profile-panel__button--secondary:hover {
+  background: #d2efe1;
+}
+
+.scraper-panel__clear {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: #8a1c1c;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+  text-decoration: underline;
+}

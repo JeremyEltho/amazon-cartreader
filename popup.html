@@ -32,6 +32,17 @@
           <button id="connect-orders-button" class="profile-panel__button" type="button">Connect order history</button>
         </div>
 
+        <section id="scraper-panel" class="scraper-panel" hidden>
+          <p class="profile-panel__eyebrow">Orders page detected</p>
+          <p id="scraper-status" class="profile-panel__detail">Collect orders from this page to build your profile without a backend.</p>
+          <p id="scraper-count" class="scraper-panel__count" hidden></p>
+          <div class="scraper-panel__actions">
+            <button id="scrape-page-button" class="profile-panel__button" type="button">Collect orders from this page</button>
+            <button id="build-scraped-button" class="profile-panel__button profile-panel__button--secondary" type="button" hidden>Build profile from collected orders</button>
+          </div>
+          <button id="clear-scraped-button" class="scraper-panel__clear" type="button" hidden>Clear collected orders</button>
+        </section>
+
         <section id="profile-summary-panel" class="profile-summary" hidden>
           <div class="profile-summary__grid">
             <div>

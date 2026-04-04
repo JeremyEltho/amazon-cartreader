@@ -185,18 +185,24 @@
     const preferredEndpoint = options && options.endpoint
       ? options.endpoint
       : DEFAULT_AI_PREFERENCE_ENDPOINT;
+    const records = options && Array.isArray(options.records) ? options.records : null;
     const endpointsToTry = buildEndpointCandidates(preferredEndpoint, FALLBACK_AI_PREFERENCE_ENDPOINTS);
     const errors = [];
 
     for (const endpoint of endpointsToTry) {
       try {
-        const response = await fetch(endpoint, {
-          method: "GET",
+        const fetchOptions = {
+          method: records ? "POST" : "GET",
           credentials: "include",
-          headers: {
-            Accept: "application/json"
-          }
-        });
+          headers: { Accept: "application/json" }
+        };
+
+        if (records) {
+          fetchOptions.headers["Content-Type"] = "application/json";
+          fetchOptions.body = JSON.stringify({ records });
+        }
+
+        const response = await fetch(endpoint, fetchOptions);
 
         if (!response.ok) {
           throw await buildHttpError(response);

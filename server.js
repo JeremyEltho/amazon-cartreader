@@ -57,7 +57,7 @@ const server = http.createServer((request, response) => {
     return;
   }
 
-  if (request.method === "GET" && url.pathname === AI_PREFERENCE_PATH) {
+  if (url.pathname === AI_PREFERENCE_PATH) {
     if (!GEMINI_API_KEY) {
       sendJson(response, 503, {
         error: "GEMINI_API_KEY is not set. Start the server with GEMINI_API_KEY=your-key npm start."
@@ -65,29 +65,70 @@ const server = http.createServer((request, response) => {
       return;
     }
 
-    if (!source.ready) {
-      sendJson(response, 503, {
-        error: source.error,
-        orderHistoryFile: ORDER_HISTORY_FILE,
-        note: "No order history data available to analyze."
+    if (request.method === "POST") {
+      let rawBody = "";
+      request.on("data", (chunk) => { rawBody += chunk; });
+      request.on("end", () => {
+        let orders;
+
+        try {
+          orders = extractItemsArray(JSON.parse(rawBody));
+        } catch (error) {
+          sendJson(response, 400, { error: `Invalid request body: ${error.message}` });
+          return;
+        }
+
+        if (!orders.length) {
+          sendJson(response, 400, { error: "No order records provided in request body." });
+          return;
+        }
+
+        callGeminiFlash(orders)
+          .then((preferences) => {
+            sendJson(response, 200, {
+              ...preferences,
+              source: "ai",
+              model: GEMINI_MODEL,
+              generatedAt: new Date().toISOString()
+            });
+          })
+          .catch((error) => {
+            sendJson(response, 502, {
+              error: `Gemini preference extraction failed: ${error.message}`
+            });
+          });
       });
       return;
     }
 
-    callGeminiFlash(source.items)
-      .then((preferences) => {
-        sendJson(response, 200, {
-          ...preferences,
-          source: "ai",
-          model: GEMINI_MODEL,
-          generatedAt: new Date().toISOString()
+    if (request.method === "GET") {
+      if (!source.ready) {
+        sendJson(response, 503, {
+          error: source.error,
+          orderHistoryFile: ORDER_HISTORY_FILE,
+          note: "No order history data available to analyze."
         });
-      })
-      .catch((error) => {
-        sendJson(response, 502, {
-          error: `Gemini preference extraction failed: ${error.message}`
+        return;
+      }
+
+      callGeminiFlash(source.items)
+        .then((preferences) => {
+          sendJson(response, 200, {
+            ...preferences,
+            source: "ai",
+            model: GEMINI_MODEL,
+            generatedAt: new Date().toISOString()
+          });
+        })
+        .catch((error) => {
+          sendJson(response, 502, {
+            error: `Gemini preference extraction failed: ${error.message}`
+          });
         });
-      });
+      return;
+    }
+
+    sendJson(response, 405, { error: "Method not allowed." });
     return;
   }
 
@@ -267,7 +308,7 @@ function callGeminiFlash(orders) {
             return;
           }
 
-          const preferences = JSON.parse(text);
+          const preferences = extractFirstJson(text);
           resolve(normalizeAiPreferences(preferences));
         } catch (error) {
           reject(new Error(`Gemini response parse error: ${error.message}`));
@@ -279,6 +320,28 @@ function callGeminiFlash(orders) {
     req.write(body);
     req.end();
   });
+}
+
+function extractFirstJson(text) {
+  // Strip markdown fences if present
+  const stripped = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```\s*$/i, "").trim();
+
+  // Try the whole string first
+  try {
+    return JSON.parse(stripped);
+  } catch (_e) {
+    // Fall through to extraction
+  }
+
+  // Find the outermost { ... } block
+  const start = stripped.indexOf("{");
+  const end = stripped.lastIndexOf("}");
+
+  if (start !== -1 && end > start) {
+    return JSON.parse(stripped.slice(start, end + 1));
+  }
+
+  throw new Error("No JSON object found in Gemini response.");
 }
 
 function normalizeAiPreferences(raw) {

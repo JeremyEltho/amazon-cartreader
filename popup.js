@@ -21,12 +21,19 @@ const profileTopFlavorsEl = document.getElementById("profile-top-flavors");
 const profileTopScentsEl = document.getElementById("profile-top-scents");
 const profileTopCategoriesEl = document.getElementById("profile-top-categories");
 const profileTopBrandsEl = document.getElementById("profile-top-brands");
+const scraperPanelEl = document.getElementById("scraper-panel");
+const scraperStatusEl = document.getElementById("scraper-status");
+const scraperCountEl = document.getElementById("scraper-count");
+const scrapePageButtonEl = document.getElementById("scrape-page-button");
+const buildScrapedButtonEl = document.getElementById("build-scraped-button");
+const clearScrapedButtonEl = document.getElementById("clear-scraped-button");
 
 const DEFAULT_PREFERRED_SHOE_SIZE = "9";
 const STORAGE_KEYS = {
   preferredShoeSize: "preferredShoeSize",
   orderImportState: "orderImportState",
-  orderPreferenceProfile: "orderPreferenceProfile"
+  orderPreferenceProfile: "orderPreferenceProfile",
+  scrapedOrdersBuffer: "scrapedOrdersBuffer"
 };
 const CONNECTION_STATES = {
   NOT_CONNECTED: "not_connected",
@@ -67,6 +74,7 @@ let currentPreferredSize = DEFAULT_PREFERRED_SHOE_SIZE;
 let lastCartData = null;
 let currentProfile = null;
 let currentImportState = createImportState(CONNECTION_STATES.NOT_CONNECTED);
+let currentScrapedOrders = [];
 
 document.addEventListener("DOMContentLoaded", initializePopup);
 
@@ -79,9 +87,12 @@ async function initializePopup() {
     currentPreferredSize = bootstrap.preferredSize;
     currentProfile = bootstrap.profile;
     currentImportState = bootstrap.importState;
+    currentScrapedOrders = bootstrap.scrapedOrders;
     shoeSizeInputEl.value = currentPreferredSize;
 
+    const tab = await getActiveTab();
     renderProfileSection();
+    renderScraperPanel(tab);
     await loadCurrentCart();
   } catch (error) {
     setCartStatus("Unexpected extension error.", "error");
@@ -97,6 +108,9 @@ async function initializePopup() {
 function bindEvents() {
   sizeFormEl.addEventListener("submit", handleShoeSizeSubmit);
   connectOrdersButtonEl.addEventListener("click", handleConnectOrders);
+  scrapePageButtonEl.addEventListener("click", handleScrapeCurrentPage);
+  buildScrapedButtonEl.addEventListener("click", handleBuildFromScraped);
+  clearScrapedButtonEl.addEventListener("click", handleClearScraped);
 }
 
 async function handleShoeSizeSubmit(event) {
@@ -176,6 +190,156 @@ async function handleConnectOrders() {
   }
 }
 
+async function handleScrapeCurrentPage() {
+  scrapePageButtonEl.disabled = true;
+  scraperStatusEl.textContent = "Scraping orders from this page…";
+
+  try {
+    const tab = await getActiveTab();
+
+    if (!tab || !tab.id) {
+      scraperStatusEl.textContent = "No active tab available.";
+      return;
+    }
+
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      files: ["orders-scraper.js"]
+    });
+
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => window.__amazonOrdersScrapeCurrentPage()
+    });
+
+    const payload = results && results[0] ? results[0].result : null;
+
+    if (!payload || !payload.success) {
+      scraperStatusEl.textContent = payload && payload.error
+        ? `Scrape failed: ${payload.error}`
+        : "Scrape failed — no result from page.";
+      return;
+    }
+
+    if (!payload.records.length) {
+      scraperStatusEl.textContent = "No orders found on this page. Try scrolling down to load orders first.";
+      return;
+    }
+
+    currentScrapedOrders = [...currentScrapedOrders, ...payload.records];
+
+    await chrome.storage.local.set({
+      [STORAGE_KEYS.scrapedOrdersBuffer]: currentScrapedOrders
+    });
+
+    scraperStatusEl.textContent = `Collected ${payload.records.length} order line item${payload.records.length === 1 ? "" : "s"} from this page.`;
+    renderScraperPanel(tab);
+  } catch (error) {
+    scraperStatusEl.textContent = error && error.message ? error.message : "Unexpected scrape error.";
+  } finally {
+    scrapePageButtonEl.disabled = false;
+  }
+}
+
+async function handleBuildFromScraped() {
+  if (!currentScrapedOrders.length) {
+    return;
+  }
+
+  buildScrapedButtonEl.disabled = true;
+
+  try {
+    await persistImportState(createImportState(
+      CONNECTION_STATES.INDEXING_ORDERS,
+      `Indexing ${currentScrapedOrders.length} scraped order record${currentScrapedOrders.length === 1 ? "" : "s"}…`
+    ));
+    renderProfileSection();
+    await waitForUiTick();
+
+    currentProfile = window.AmazonOrderProfile.buildPreferenceProfile(currentScrapedOrders);
+
+    // Send scraped records to server for Gemini preference extraction.
+    try {
+      const aiProfile = await window.AmazonOrderProfile.fetchAiPreferenceProfile({
+        records: currentScrapedOrders
+      });
+      currentProfile = mergeWithAiProfile(currentProfile, aiProfile);
+    } catch (_aiError) {
+      // AI unavailable — keep rule-based profile.
+    }
+
+    await chrome.storage.local.set({
+      [STORAGE_KEYS.orderPreferenceProfile]: currentProfile
+    });
+    await persistImportState(createImportState(
+      CONNECTION_STATES.PROFILE_READY,
+      `Profile ready. Indexed ${currentProfile.orderCount} order${currentProfile.orderCount === 1 ? "" : "s"} from scraped Amazon order history.`
+    ));
+    renderProfileSection();
+  } catch (error) {
+    await persistImportState(createImportState(
+      CONNECTION_STATES.FAILED,
+      "Failed to build profile from scraped orders.",
+      error && error.message ? error.message : "Unknown error."
+    ));
+    renderProfileSection();
+  } finally {
+    buildScrapedButtonEl.disabled = false;
+  }
+}
+
+async function handleClearScraped() {
+  currentScrapedOrders = [];
+  await chrome.storage.local.remove(STORAGE_KEYS.scrapedOrdersBuffer);
+  const tab = await getActiveTab();
+  renderScraperPanel(tab);
+}
+
+function renderScraperPanel(tab) {
+  const onOrdersPage = tab && tab.url && isAmazonOrderHistoryUrl(tab.url);
+  const hasOrders = currentScrapedOrders.length > 0;
+
+  scraperPanelEl.hidden = !onOrdersPage && !hasOrders;
+
+  if (scraperPanelEl.hidden) {
+    return;
+  }
+
+  const uniqueOrderIds = new Set(currentScrapedOrders.map((r) => r.orderId)).size;
+
+  scraperCountEl.hidden = !hasOrders;
+  scraperCountEl.textContent = hasOrders
+    ? `${currentScrapedOrders.length} line item${currentScrapedOrders.length === 1 ? "" : "s"} across ${uniqueOrderIds} order${uniqueOrderIds === 1 ? "" : "s"} collected`
+    : "";
+
+  scrapePageButtonEl.hidden = !onOrdersPage;
+  buildScrapedButtonEl.hidden = !hasOrders;
+  clearScrapedButtonEl.hidden = !hasOrders;
+
+  if (!hasOrders) {
+    scraperStatusEl.textContent = "Collect orders from this page to build your profile without a backend.";
+  }
+}
+
+function isAmazonOrderHistoryUrl(url) {
+  try {
+    const parsed = new URL(url);
+    const isAmazon = parsed.hostname === "www.amazon.com" || parsed.hostname === "amazon.com";
+
+    if (!isAmazon) {
+      return false;
+    }
+
+    return (
+      parsed.pathname.startsWith("/your-orders") ||
+      parsed.pathname.startsWith("/gp/your-account") ||
+      parsed.pathname.startsWith("/gp/css/order-history")
+    );
+  } catch (_error) {
+    return false;
+  }
+}
+
 async function loadBootstrapState() {
   const stored = await chrome.storage.local.get(Object.values(STORAGE_KEYS));
   const preferredSize = normalizePreferredSize(stored[STORAGE_KEYS.preferredShoeSize]) || DEFAULT_PREFERRED_SHOE_SIZE;
@@ -189,10 +353,15 @@ async function loadBootstrapState() {
     [STORAGE_KEYS.orderImportState]: importState
   });
 
+  const scrapedOrders = Array.isArray(stored[STORAGE_KEYS.scrapedOrdersBuffer])
+    ? stored[STORAGE_KEYS.scrapedOrdersBuffer]
+    : [];
+
   return {
     preferredSize,
     profile,
-    importState
+    importState,
+    scrapedOrders
   };
 }
 
