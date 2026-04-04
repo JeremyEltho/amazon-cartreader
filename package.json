@@ -4,6 +4,6 @@
   "private": true,
   "description": "Local backend and Chrome extension files for Amazon Cart Reader.",
   "scripts": {
-    "start": "node backend/server.js"
+    "start": "node server.js"
   }
 }

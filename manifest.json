@@ -1,0 +1,48 @@
+{
+  "manifest_version": 3,
+  "name": "Amazon Cart Reader",
+  "version": "1.1.0",
+  "description": "Read the contents of the currently open Amazon cart page.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "tabs",
+    "cookies"
+  ],
+  "host_permissions": [
+    "http://localhost/*",
+    "https://localhost/*",
+    "http://127.0.0.1/*",
+    "https://127.0.0.1/*",
+    "https://*.amazon.com/*",
+    "https://amazon.com/*",
+    "https://www.amazon.com/your-orders/*",
+    "https://www.amazon.com/gp/your-account/*",
+    "https://www.amazon.com/gp/css/*",
+    "https://amazon.com/your-orders/*",
+    "https://amazon.com/gp/your-account/*",
+    "https://amazon.com/gp/css/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.amazon.com/gp/cart/*",
+        "https://www.amazon.com/cart*",
+        "https://amazon.com/gp/cart/*",
+        "https://amazon.com/cart*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "Amazon Cart Reader",
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "background.js"
+  }
+}
