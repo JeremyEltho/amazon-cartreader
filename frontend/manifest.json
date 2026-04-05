@@ -50,6 +50,12 @@
   "background": {
     "service_worker": "background.js"
   },
+  "web_accessible_resources": [
+    {
+      "resources": ["logo.svg", "icon16.png", "icon48.png", "icon128.png"],
+      "matches": ["https://*.amazon.com/*", "https://amazon.com/*"]
+    }
+  ],
   "icons": {
     "16": "icon16.png",
     "48": "icon48.png",
