@@ -803,7 +803,7 @@
 
       #${ROOT_ID} .ecocart-product-widget__logo {
         display: block;
-        height: 22px;
+        height: 32px;
         width: auto;
       }
 

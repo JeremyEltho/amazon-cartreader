@@ -831,9 +831,13 @@
     panel.setAttribute("aria-live", "polite");
     panel.setAttribute("aria-label", "Size mismatch warning");
 
-    const heading = document.createElement("h2");
+    const heading = document.createElement("div");
     heading.className = "amazon-cart-reader-title";
-    heading.textContent = "Review cart sizes";
+    const logoUrl = (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.getURL)
+      ? chrome.runtime.getURL("logo.svg") : "";
+    heading.innerHTML = logoUrl
+      ? `<img src="${logoUrl}" alt="IntentCart" style="height:20px;width:auto;display:block;">`
+      : "IntentCart";
     panel.appendChild(heading);
 
     const summary = document.createElement("p");
@@ -906,60 +910,72 @@
       }
 
       #${ALERT_ROOT_ID} .amazon-cart-reader-panel {
-        width: min(420px, calc(100vw - 32px));
-        border-radius: 16px;
-        border: 1px solid rgba(138, 90, 0, 0.28);
-        background: #fffaf0;
-        box-shadow: 0 24px 60px rgba(15, 23, 42, 0.32);
-        padding: 16px;
-        color: #2d1b00;
-        font-family: Arial, sans-serif;
+        width: min(340px, calc(100vw - 32px));
+        border-radius: 12px;
+        border: 1.5px solid #a7f3d0;
+        background: #f0fdf4;
+        box-shadow: 0 8px 32px rgba(27, 67, 50, 0.18);
+        padding: 14px 16px;
+        color: #1a2e1a;
+        font-family: -apple-system, BlinkMacSystemFont, Arial, sans-serif;
         pointer-events: auto;
       }
 
       #${ALERT_ROOT_ID} .amazon-cart-reader-title {
         margin: 0;
-        font-size: 24px;
-        line-height: 1.2;
+        font-size: 14px;
+        font-weight: 700;
+        color: #1b4332;
+        letter-spacing: 0.01em;
       }
 
       #${ALERT_ROOT_ID} .amazon-cart-reader-summary {
-        margin: 8px 0 0;
-        font-size: 14px;
+        margin: 6px 0 0;
+        font-size: 12px;
         line-height: 1.5;
+        color: #374151;
       }
 
       #${ALERT_ROOT_ID} .amazon-cart-reader-list {
-        margin: 16px 0 0;
-        padding-left: 20px;
+        margin: 10px 0 0;
+        padding-left: 16px;
       }
 
       #${ALERT_ROOT_ID} .amazon-cart-reader-list-item {
-        margin-top: 8px;
-        font-size: 14px;
+        margin-top: 5px;
+        font-size: 12px;
         line-height: 1.5;
+        color: #1a2e1a;
       }
 
       #${ALERT_ROOT_ID} .amazon-cart-reader-actions {
         display: flex;
-        gap: 10px;
+        gap: 8px;
         justify-content: flex-end;
-        margin-top: 18px;
+        margin-top: 12px;
       }
 
       #${ALERT_ROOT_ID} .amazon-cart-reader-button {
-        border-radius: 999px;
+        border-radius: 8px;
         border: 0;
-        padding: 10px 14px;
-        background: #8a5a00;
+        padding: 7px 14px;
+        background: #1b4332;
         color: #ffffff;
-        font: 700 13px/1 Arial, sans-serif;
+        font: 600 12px/1 inherit;
         cursor: pointer;
       }
 
+      #${ALERT_ROOT_ID} .amazon-cart-reader-button:hover {
+        background: #155128;
+      }
+
       #${ALERT_ROOT_ID} .amazon-cart-reader-button--secondary {
-        background: #efe2bf;
-        color: #5c3b00;
+        background: #e8f5e9;
+        color: #1b4332;
+      }
+
+      #${ALERT_ROOT_ID} .amazon-cart-reader-button--secondary:hover {
+        background: #d0ead1;
       }
     `;
 
