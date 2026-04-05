@@ -702,7 +702,7 @@
     root.innerHTML = `
       <div class="ecocart-product-widget__header">
         ${LOGO_HTML}
-        <span class="ecocart-product-widget__pill ecocart-product-widget__pill--${riskTone}">${riskIcon(riskTone)} ${riskLabel(finalRisk.return_probability)} return risk</span>
+        <span class="ecocart-product-widget__pill ecocart-product-widget__pill--${riskTone}">${riskIcon(riskTone)} ${riskTone.charAt(0).toUpperCase() + riskTone.slice(1)} return risk</span>
       </div>
       ${bodyLine ? `<p class="ecocart-product-widget__body">${escapeHtml(bodyLine)}</p>` : ""}
       ${showFitLine ? `<p class="ecocart-product-widget__fit">📏 ${escapeHtml(fitSnippet)}</p>` : ""}
@@ -809,11 +809,18 @@
         max-width: none !important;
       }
 
-      #${ROOT_ID} p {
+      #${ROOT_ID} p, #${ROOT_ID} span {
         font-size: 12px !important;
         line-height: 1.5 !important;
         margin: 4px 0 0 !important;
         padding: 0 !important;
+      }
+
+      #${ROOT_ID} .ecocart-product-widget__pill,
+      #${ROOT_ID} .ecocart-product-widget__pill * {
+        font-size: 11px !important;
+        line-height: 1.4 !important;
+        margin: 0 !important;
       }
 
       #${ROOT_ID} .ecocart-product-widget__brand {
@@ -830,17 +837,18 @@
 
       /* risk badge pill */
       #${ROOT_ID} .ecocart-product-widget__pill {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 4px;
-        border-radius: 99px;
-        padding: 2px 9px;
-        font-size: 11px;
-        font-weight: 700;
-        white-space: nowrap;
-        letter-spacing: 0.03em;
-        text-transform: uppercase;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        gap: 4px !important;
+        border-radius: 99px !important;
+        padding: 2px 9px !important;
+        font-size: 11px !important;
+        font-weight: 700 !important;
+        line-height: 1.4 !important;
+        white-space: nowrap !important;
+        letter-spacing: 0.03em !important;
+        text-transform: uppercase !important;
         background: #e8f5e9;
         color: #1b4332;
       }

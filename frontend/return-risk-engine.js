@@ -560,16 +560,13 @@
         "12. If user_profile.possibleDuplicates shows an exact recent non-consumable duplicate, accidental_order_probability should usually be at least 0.65 unless the page data suggests an intentional variant change",
         "Input JSON:",
         JSON.stringify(payload),
-        "warning_messages should contain up to 3 short, actionable strings. Use [] when there is nothing actionable.",
         "Return only valid JSON in this exact schema:",
         JSON.stringify({
-          return_probability: 0,
-          accidental_order_probability: 0,
-          primary_reason: "size_mismatch|fit_guidance_conflict|duplicate_order|unfamiliar_brand|unusual_variant|quality_risk|none",
-          explanation: "",
-          recommended_action: "keep|review_size|compare_with_past_purchase|confirm_order|remove_duplicate|switch_variant",
-          warning_messages: [],
-          sustainability_message: ""
+          risk_level: "low | moderate | high",
+          tags: ["size_mismatch", "repeat_purchase", "unusual_variant", "duplicate_order"],
+          summary: "one short sentence explaining the main insight",
+          action: "one short suggestion",
+          sustainability: "one short sentence about environmental impact"
         })
       ].join("\n");
     }
