@@ -793,12 +793,15 @@
       sustainability_message: reasoning && reasoning.sustainability_message
         ? reasoning.sustainability_message
         : "",
+      risk_level: reasoning && reasoning.risk_level
+        ? reasoning.risk_level
+        : finalReturn >= 0.7 ? "high" : finalReturn >= 0.45 ? "moderate" : "low",
       label: reasoning && reasoning.risk_level
         ? `${reasoning.risk_level} return risk`
         : finalReturn >= 0.7 ? "high return risk" : finalReturn >= 0.45 ? "moderate return risk" : "low return risk",
       accidentalLabel: finalAccidental >= 0.6 ? "possible accidental order" : "",
       tags: reasoning && Array.isArray(reasoning.tags) ? reasoning.tags : [],
-      summaryText: reasoning && reasoning.summary_text ? reasoning.summary_text : "",
+      summaryText: reasoning && (reasoning.summary_text || reasoning.summaryText) ? (reasoning.summary_text || reasoning.summaryText) : "",
       actionText: reasoning && reasoning.action_text ? reasoning.action_text : "",
       sustainability: {
         avoidableReturnEvent: false,

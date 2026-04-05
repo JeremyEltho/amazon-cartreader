@@ -678,14 +678,14 @@
       return;
     }
 
-    const riskTone = finalRisk.return_probability >= 0.7
+    const riskTone = finalRisk.risk_level === "high" || finalRisk.return_probability >= 0.7
       ? "high"
-      : finalRisk.return_probability >= 0.45
+      : finalRisk.risk_level === "moderate" || finalRisk.return_probability >= 0.45
         ? "moderate"
         : "low";
 
-    // Pick one body line: Gemini explanation first, fall back to fit guidance.
-    const explanation = sanitizeWidgetText(finalRisk.explanation || finalRisk.summary_text);
+    // Prefer the short summary; fall back to full explanation only if no summary.
+    const explanation = sanitizeWidgetText(finalRisk.summaryText || finalRisk.explanation);
     const fitSnippet = productPage.fitGuidance && productPage.fitGuidance.length
       ? sanitizeWidgetText(productPage.fitGuidance[0])
       : "";
@@ -803,9 +803,17 @@
       }
 
       #${ROOT_ID} .ecocart-product-widget__logo {
-        display: block;
-        height: 32px;
-        width: auto;
+        display: block !important;
+        height: 32px !important;
+        width: auto !important;
+        max-width: none !important;
+      }
+
+      #${ROOT_ID} p {
+        font-size: 12px !important;
+        line-height: 1.5 !important;
+        margin: 4px 0 0 !important;
+        padding: 0 !important;
       }
 
       #${ROOT_ID} .ecocart-product-widget__brand {
