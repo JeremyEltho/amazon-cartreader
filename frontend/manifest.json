@@ -1,24 +1,20 @@
 {
   "manifest_version": 3,
-  "name": "Amazon Cart Reader",
-  "version": "1.1.1",
-  "description": "Read the contents of the currently open Amazon cart page.",
+  "name": "EcoCart",
+  "version": "2.0.0",
+  "description": "See the environmental impact of your Amazon purchases and get AI-powered sustainability recommendations.",
   "permissions": [
     "activeTab",
     "scripting",
-    "storage"
+    "storage",
+    "tabs"
   ],
   "host_permissions": [
+    "https://*.amazon.com/*",
+    "https://amazon.com/*",
     "http://localhost/*",
-    "https://localhost/*",
     "http://127.0.0.1/*",
-    "https://127.0.0.1/*",
-    "https://www.amazon.com/your-orders/*",
-    "https://www.amazon.com/gp/your-account/*",
-    "https://www.amazon.com/gp/css/*",
-    "https://amazon.com/your-orders/*",
-    "https://amazon.com/gp/your-account/*",
-    "https://amazon.com/gp/css/*"
+    "https://generativelanguage.googleapis.com/*"
   ],
   "content_scripts": [
     {
@@ -29,13 +25,17 @@
         "https://amazon.com/cart*"
       ],
       "js": [
+        "eco-engine.js",
         "content.js"
       ],
       "run_at": "document_idle"
     }
   ],
+  "background": {
+    "service_worker": "background.js"
+  },
   "action": {
-    "default_title": "Amazon Cart Reader",
+    "default_title": "EcoCart",
     "default_popup": "popup.html"
   }
 }

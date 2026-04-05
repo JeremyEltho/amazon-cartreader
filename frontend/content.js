@@ -105,7 +105,7 @@
     const titleText = productLink
       ? getText(productLink)
       : getText(titleNode);
-    const isShoe = detectShoeItem(titleText, variationText);
+    const isShoe = detectShoeItem(container, titleText, variationText);
 
     const priceText = getText(priceNode);
     const quantityText = normalizeQuantityText(quantityNode);
@@ -206,36 +206,49 @@
     return sizeMatch[1].replace(/\s+/g, " ").trim();
   }
 
-  function detectShoeItem(titleText, variationText) {
-    const combinedText = `${titleText || ""} ${variationText || ""}`.toLowerCase();
-    const shoeKeywords = [
-      "shoe",
-      "shoes",
-      "sneaker",
-      "sneakers",
-      "boot",
-      "boots",
-      "sandal",
-      "sandals",
-      "slipper",
-      "slippers",
-      "loafer",
-      "loafers",
-      "clog",
-      "clogs",
-      "moccasin",
-      "moccasins",
-      "heel",
-      "heels",
-      "cleat",
-      "cleats",
-      "flip flop",
-      "flip flops",
-      "slide",
-      "slides"
+  function detectShoeItem(container, titleText, variationText) {
+    const primaryText = normalizeSearchText(`${titleText || ""} ${variationText || ""}`);
+    const containerText = normalizeSearchText(getText(container));
+    const shoePatterns = [
+      /\b(?:running|walking|training|workout|tennis|basketball|trail|hiking|athletic|road|casual|dress|work)\s+shoe\b/,
+      /\bshoes\b/,
+      /\bsneaker\b/,
+      /\bsneakers\b/,
+      /\bboot\b/,
+      /\bboots\b/,
+      /\bsandal\b/,
+      /\bsandals\b/,
+      /\bslipper\b/,
+      /\bslippers\b/,
+      /\bloafer\b/,
+      /\bloafers\b/,
+      /\bclog\b/,
+      /\bclogs\b/,
+      /\bmoccasin\b/,
+      /\bmoccasins\b/,
+      /\bheel\b/,
+      /\bheels\b/,
+      /\bcleat\b/,
+      /\bcleats\b/,
+      /\bflip flop\b/,
+      /\bflip flops\b/,
+      /\bslide\b/,
+      /\bslides\b/
+    ];
+    const cartCategoryPatterns = [
+      /\brunning shoes\b/,
+      /\broad running shoes\b/,
+      /\bwalking shoes\b/,
+      /\btraining shoes\b/,
+      /\bworkout shoes\b/,
+      /\btennis shoes\b/,
+      /\bbasketball shoes\b/,
+      /\btrail shoes\b/,
+      /\bfootwear\b/
     ];
 
-    return shoeKeywords.some((keyword) => combinedText.includes(keyword));
+    return shoePatterns.some((pattern) => pattern.test(primaryText))
+      || cartCategoryPatterns.some((pattern) => pattern.test(containerText));
   }
 
   function normalizeUrl(rawUrl) {
@@ -260,6 +273,13 @@
     }
 
     return node.textContent ? node.textContent.replace(/\s+/g, " ").trim() : "";
+  }
+
+  function normalizeSearchText(value) {
+    return String(value || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
   }
 
   async function bootstrapAutoWarning() {
@@ -345,7 +365,19 @@
       return;
     }
 
-    renderAlert(preferredSize, warningItems, signature);
+    let ecoScore = null;
+
+    if (window.EcoEngine) {
+      try {
+        const stored = await chrome.storage.local.get("ecoStats");
+        const ecoStats = stored.ecoStats || null;
+        ecoScore = window.EcoEngine.scoreCart(parseResult.data.items, ecoStats);
+      } catch (_e) {
+        // eco score unavailable — show shoe warning only
+      }
+    }
+
+    renderAlert(preferredSize, warningItems, signature, ecoScore);
   }
 
   async function ensurePreferredSizeExists() {
@@ -413,7 +445,7 @@
     return window.__amazonCartReaderAlertState;
   }
 
-  function renderAlert(preferredSize, warningItems, signature) {
+  function renderAlert(preferredSize, warningItems, signature, ecoScore) {
     ensureAlertStyles();
 
     let root = document.getElementById(ALERT_ROOT_ID);
@@ -456,6 +488,38 @@
     }
 
     panel.appendChild(list);
+
+    if (ecoScore) {
+      const ecoSection = document.createElement("div");
+      ecoSection.className = "amazon-cart-reader-eco";
+
+      const ecoHeader = document.createElement("p");
+      ecoHeader.className = "amazon-cart-reader-eco-header";
+      ecoHeader.textContent = `🌿 Eco Cart Score: ${ecoScore.grade}`;
+      ecoSection.appendChild(ecoHeader);
+
+      if (ecoScore.warnings.length > 0) {
+        const ecoList = document.createElement("ul");
+        ecoList.className = "amazon-cart-reader-eco-list";
+
+        for (const warning of ecoScore.warnings.slice(0, 2)) {
+          const li = document.createElement("li");
+          li.textContent = warning;
+          ecoList.appendChild(li);
+        }
+
+        ecoSection.appendChild(ecoList);
+      }
+
+      if (ecoScore.tip) {
+        const tip = document.createElement("p");
+        tip.className = "amazon-cart-reader-eco-tip";
+        tip.textContent = ecoScore.tip;
+        ecoSection.appendChild(tip);
+      }
+
+      panel.appendChild(ecoSection);
+    }
 
     const actions = document.createElement("div");
     actions.className = "amazon-cart-reader-actions";
@@ -561,6 +625,39 @@
       #${ALERT_ROOT_ID} .amazon-cart-reader-button--secondary {
         background: #efe2bf;
         color: #5c3b00;
+      }
+
+      #${ALERT_ROOT_ID} .amazon-cart-reader-eco {
+        margin-top: 16px;
+        padding: 10px 12px;
+        background: linear-gradient(135deg, #e8f5e9 0%, #f1f8e9 100%);
+        border: 1px solid #a5d6a7;
+        border-radius: 8px;
+      }
+
+      #${ALERT_ROOT_ID} .amazon-cart-reader-eco-header {
+        margin: 0;
+        font-size: 13px;
+        font-weight: 700;
+        color: #1b4332;
+      }
+
+      #${ALERT_ROOT_ID} .amazon-cart-reader-eco-list {
+        margin: 6px 0 0;
+        padding-left: 18px;
+      }
+
+      #${ALERT_ROOT_ID} .amazon-cart-reader-eco-list li {
+        font-size: 12px;
+        color: #374151;
+        margin-top: 4px;
+      }
+
+      #${ALERT_ROOT_ID} .amazon-cart-reader-eco-tip {
+        margin: 6px 0 0;
+        font-size: 12px;
+        color: #2d6a4f;
+        font-style: italic;
       }
     `;
 

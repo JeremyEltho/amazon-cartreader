@@ -1,814 +1,639 @@
-const statusEl = document.getElementById("status");
-const summaryEl = document.getElementById("summary");
-const subtotalEl = document.getElementById("subtotal");
-const itemCountEl = document.getElementById("item-count");
-const warningCountEl = document.getElementById("warning-count");
-const cartItemsEl = document.getElementById("cart-items");
-const metaEl = document.getElementById("meta");
-const sizeFormEl = document.getElementById("size-form");
-const shoeSizeInputEl = document.getElementById("shoe-size-input");
-const welcomePanelEl = document.getElementById("welcome-panel");
-const connectionStateBadgeEl = document.getElementById("connection-state-badge");
-const connectionStateDetailEl = document.getElementById("connection-state-detail");
-const connectOrdersButtonEl = document.getElementById("connect-orders-button");
-const profileSummaryPanelEl = document.getElementById("profile-summary-panel");
-const profileOrderCountEl = document.getElementById("profile-order-count");
-const profileLineItemCountEl = document.getElementById("profile-line-item-count");
-const profileUpdatedAtEl = document.getElementById("profile-updated-at");
-const profileTopColorsEl = document.getElementById("profile-top-colors");
-const profileTopSizesEl = document.getElementById("profile-top-sizes");
-const profileTopFlavorsEl = document.getElementById("profile-top-flavors");
-const profileTopScentsEl = document.getElementById("profile-top-scents");
-const profileTopCategoriesEl = document.getElementById("profile-top-categories");
-const profileTopBrandsEl = document.getElementById("profile-top-brands");
-const scraperPanelEl = document.getElementById("scraper-panel");
-const scraperStatusEl = document.getElementById("scraper-status");
-const scraperCountEl = document.getElementById("scraper-count");
-const scrapePageButtonEl = document.getElementById("scrape-page-button");
-const buildScrapedButtonEl = document.getElementById("build-scraped-button");
-const clearScrapedButtonEl = document.getElementById("clear-scraped-button");
+"use strict";
 
-const DEFAULT_PREFERRED_SHOE_SIZE = "9";
+// ── DOM refs ─────────────────────────────────────────────────────────────────
+
+const stateBadgeEl       = document.getElementById("state-badge");
+const stateDetailEl      = document.getElementById("state-detail");
+const ordersLinkEl       = document.getElementById("orders-link");
+const onboardPanelEl     = document.getElementById("onboard-panel");
+const scraperPanelEl     = document.getElementById("scraper-panel");
+const scraperStatusEl    = document.getElementById("scraper-status");
+const scraperCountEl     = document.getElementById("scraper-count");
+const scrapeAllBtnEl     = document.getElementById("scrape-all-btn");
+const scrapePageBtnEl    = document.getElementById("scrape-page-btn");
+const buildBtnEl         = document.getElementById("build-btn");
+const clearBtnEl         = document.getElementById("clear-btn");
+const profilePanelEl     = document.getElementById("profile-panel");
+const profileOrdersEl    = document.getElementById("profile-orders");
+const profileUpdatedEl   = document.getElementById("profile-updated");
+const ecoCo2El           = document.getElementById("eco-co2");
+const ecoWasteEl         = document.getElementById("eco-waste");
+const aiRecPanelEl       = document.getElementById("ai-rec-panel");
+const aiRecTextEl        = document.getElementById("ai-rec-text");
+const aiTipsListEl       = document.getElementById("ai-tips-list");
+const aiRecLoadingEl     = document.getElementById("ai-rec-loading");
+const profileSyncStatusEl = document.getElementById("profile-sync-status");
+const rescanBtnEl        = document.getElementById("rescan-btn");
+const cartSectionEl      = document.getElementById("cart-section");
+const ecoGradeBadgeEl    = document.getElementById("eco-grade-badge");
+const cartStatusEl       = document.getElementById("cart-status");
+const ecoCartWarningsEl  = document.getElementById("eco-cart-warnings");
+const ecoWarningsListEl  = document.getElementById("eco-warnings-list");
+const ecoTipEl           = document.getElementById("eco-tip");
+const cartItemsEl        = document.getElementById("cart-items");
+
+// ── Constants ────────────────────────────────────────────────────────────────
+
 const STORAGE_KEYS = {
   preferredShoeSize: "preferredShoeSize",
-  orderImportState: "orderImportState",
   orderPreferenceProfile: "orderPreferenceProfile",
-  scrapedOrdersBuffer: "scrapedOrdersBuffer"
-};
-const CONNECTION_STATES = {
-  NOT_CONNECTED: "not_connected",
-  CONNECTING: "connecting",
-  INDEXING_ORDERS: "indexing_orders",
-  PROFILE_READY: "profile_ready",
-  FAILED: "failed"
-};
-const CONNECTION_STATE_COPY = {
-  [CONNECTION_STATES.NOT_CONNECTED]: {
-    label: "not connected",
-    tone: "not-connected",
-    detail: "Collect real orders from Amazon history or connect a real backend dataset."
-  },
-  [CONNECTION_STATES.CONNECTING]: {
-    label: "connecting",
-    tone: "connecting",
-    detail: "Connecting to the order history backend…"
-  },
-  [CONNECTION_STATES.INDEXING_ORDERS]: {
-    label: "indexing orders",
-    tone: "indexing-orders",
-    detail: "Importing and indexing normalized order records…"
-  },
-  [CONNECTION_STATES.PROFILE_READY]: {
-    label: "profile ready",
-    tone: "profile-ready",
-    detail: "Preference profile built and saved locally."
-  },
-  [CONNECTION_STATES.FAILED]: {
-    label: "failed",
-    tone: "failed",
-    detail: "The order history import failed."
-  }
+  scrapedOrdersBuffer: "scrapedOrdersBuffer",
+  ecoStats: "ecoStats"
 };
 
-let currentPreferredSize = DEFAULT_PREFERRED_SHOE_SIZE;
-let lastCartData = null;
+const DEFAULT_SHOE_SIZE = "9";
+const BACKGROUND_CRAWL_MAX_PAGES = 35;
+const AMAZON_ORDERS_URL = "https://www.amazon.com/your-orders/orders";
+
+// ── State ────────────────────────────────────────────────────────────────────
+
 let currentProfile = null;
-let currentImportState = createImportState(CONNECTION_STATES.NOT_CONNECTED);
+let currentEcoStats = null;
 let currentScrapedOrders = [];
+let isBackgroundCrawlInProgress = false;
+let currentPreferredSize = DEFAULT_SHOE_SIZE;
+let profileSyncMessage = "";
 
-document.addEventListener("DOMContentLoaded", initializePopup);
+// ── Init ─────────────────────────────────────────────────────────────────────
 
-async function initializePopup() {
-  bindEvents();
+document.addEventListener("DOMContentLoaded", init);
 
-  try {
-    const bootstrap = await loadBootstrapState();
+async function init() {
+  scrapeAllBtnEl.addEventListener("click", handleScrapeAll);
+  scrapePageBtnEl.addEventListener("click", handleScrapePage);
+  buildBtnEl.addEventListener("click", handleBuild);
+  clearBtnEl.addEventListener("click", handleClear);
+  rescanBtnEl.addEventListener("click", handleRescan);
+  chrome.runtime.onMessage.addListener(handleRuntimeMessage);
 
-    currentPreferredSize = bootstrap.preferredSize;
-    currentProfile = bootstrap.profile;
-    currentImportState = bootstrap.importState;
-    currentScrapedOrders = bootstrap.scrapedOrders;
-    shoeSizeInputEl.value = currentPreferredSize;
-
-    const tab = await getActiveTab();
-    renderProfileSection();
-    renderScraperPanel(tab);
-    await loadCurrentCart();
-  } catch (error) {
-    setCartStatus("Unexpected extension error.", "error");
-    currentImportState = createImportState(
-      CONNECTION_STATES.FAILED,
-      "The extension could not load the stored startup state.",
-      error && error.message ? error.message : "Unknown startup failure."
-    );
-    renderProfileSection();
-  }
-}
-
-function bindEvents() {
-  sizeFormEl.addEventListener("submit", handleShoeSizeSubmit);
-  connectOrdersButtonEl.addEventListener("click", handleConnectOrders);
-  scrapePageButtonEl.addEventListener("click", handleScrapeCurrentPage);
-  buildScrapedButtonEl.addEventListener("click", handleBuildFromScraped);
-  clearScrapedButtonEl.addEventListener("click", handleClearScraped);
-}
-
-async function handleShoeSizeSubmit(event) {
-  event.preventDefault();
-
-  const normalizedSize = normalizePreferredSize(shoeSizeInputEl.value) || DEFAULT_PREFERRED_SHOE_SIZE;
-
-  currentPreferredSize = normalizedSize;
-  shoeSizeInputEl.value = normalizedSize;
-
-  await chrome.storage.local.set({
-    [STORAGE_KEYS.preferredShoeSize]: normalizedSize
-  });
-
-  if (lastCartData) {
-    renderCart(lastCartData, currentPreferredSize);
-    return;
-  }
-
-  setCartStatus(`Saved preferred shoe size ${normalizedSize}.`, "success");
-}
-
-async function handleConnectOrders() {
-  if (isBusyConnectionState(currentImportState.status)) {
-    return;
-  }
-
-  try {
-    await persistImportState(createImportState(CONNECTION_STATES.CONNECTING));
-    renderProfileSection();
-
-    if (currentScrapedOrders.length) {
-      await buildProfileFromRecords(
-        currentScrapedOrders,
-        `Profile ready. Indexed ${currentScrapedOrders.length} scraped order record${currentScrapedOrders.length === 1 ? "" : "s"} from Amazon order history and stored the preference profile locally.`
-      );
-      return;
-    }
-
-    const tab = await getActiveTab();
-
-    if (tab && tab.id && tab.url && isAmazonOrderHistoryUrl(tab.url)) {
-      const payload = await scrapeOrdersFromTab(tab.id);
-
-      if (payload.success && payload.records.length) {
-        currentScrapedOrders = mergeScrapedOrders(currentScrapedOrders, payload.records);
-        await chrome.storage.local.set({
-          [STORAGE_KEYS.scrapedOrdersBuffer]: currentScrapedOrders
-        });
-        renderScraperPanel(tab);
-
-        await buildProfileFromRecords(
-          currentScrapedOrders,
-          `Profile ready. Indexed ${currentScrapedOrders.length} scraped order record${currentScrapedOrders.length === 1 ? "" : "s"} from Amazon order history and stored the preference profile locally.`
-        );
-        return;
-      }
-    }
-
-    const importResult = await window.AmazonOrderProfile.fetchImportedOrderHistory();
-    const importedItems = importResult.records;
-
-    if (!importedItems.length) {
-      await persistImportState(createImportState(
-        CONNECTION_STATES.FAILED,
-        "The order history connection failed.",
-        `The backend at ${importResult.endpoint} returned 0 order records. Populate imported-orders.json with your normalized order data and retry.`
-      ));
-      renderProfileSection();
-      return;
-    }
-
-    if (looksLikeExampleData(importedItems)) {
-      await persistImportState(createImportState(
-        CONNECTION_STATES.FAILED,
-        "The connected dataset looks like placeholder example data.",
-        "Use the Amazon orders page and click Collect orders from this page to build a profile from real history."
-      ));
-      renderProfileSection();
-      return;
-    }
-
-    await buildProfileFromRecords(
-      importedItems,
-      `Profile ready. Indexed ${importedItems.length} imported order record${importedItems.length === 1 ? "" : "s"} from ${importResult.endpoint} and stored the preference profile locally.`
-    );
-  } catch (error) {
-    await persistImportState(createImportState(
-      CONNECTION_STATES.FAILED,
-      "The order history connection failed.",
-      error && error.message ? error.message : "Unknown backend failure."
-    ));
-    renderProfileSection();
-  }
-}
-
-async function handleScrapeCurrentPage() {
-  scrapePageButtonEl.disabled = true;
-  scraperStatusEl.textContent = "Scraping orders from this page…";
-
-  try {
-    const tab = await getActiveTab();
-
-    if (!tab || !tab.id) {
-      scraperStatusEl.textContent = "No active tab available.";
-      return;
-    }
-
-    const payload = await scrapeOrdersFromTab(tab.id);
-
-    if (!payload || !payload.success) {
-      scraperStatusEl.textContent = payload && payload.error
-        ? `Scrape failed: ${payload.error}`
-        : "Scrape failed — no result from page.";
-      return;
-    }
-
-    if (!payload.records.length) {
-      scraperStatusEl.textContent = "No orders found on this page. Try scrolling down to load orders first.";
-      return;
-    }
-
-    currentScrapedOrders = mergeScrapedOrders(currentScrapedOrders, payload.records);
-
-    await chrome.storage.local.set({
-      [STORAGE_KEYS.scrapedOrdersBuffer]: currentScrapedOrders
-    });
-
-    const persistence = await tryPersistOrdersToBackend(payload.records, "amazon_orders_scrape");
-    scraperStatusEl.textContent = persistence && persistence.ok
-      ? `Collected ${payload.records.length} order line item${payload.records.length === 1 ? "" : "s"} from this page and synced them to backend SQLite.`
-      : `Collected ${payload.records.length} order line item${payload.records.length === 1 ? "" : "s"} from this page. Backend SQLite sync is unavailable, so these records are only in extension storage for now.`;
-    renderScraperPanel(tab);
-  } catch (error) {
-    scraperStatusEl.textContent = error && error.message ? error.message : "Unexpected scrape error.";
-  } finally {
-    scrapePageButtonEl.disabled = false;
-  }
-}
-
-async function handleBuildFromScraped() {
-  if (!currentScrapedOrders.length) {
-    return;
-  }
-
-  buildScrapedButtonEl.disabled = true;
-
-  try {
-    await buildProfileFromRecords(
-      currentScrapedOrders,
-      `Profile ready. Indexed ${currentScrapedOrders.length} scraped order record${currentScrapedOrders.length === 1 ? "" : "s"} from Amazon order history and stored the preference profile locally.`
-    );
-  } catch (error) {
-    await persistImportState(createImportState(
-      CONNECTION_STATES.FAILED,
-      "Failed to build profile from scraped orders.",
-      error && error.message ? error.message : "Unknown error."
-    ));
-    renderProfileSection();
-  } finally {
-    buildScrapedButtonEl.disabled = false;
-  }
-}
-
-async function handleClearScraped() {
-  currentScrapedOrders = [];
-  await chrome.storage.local.remove(STORAGE_KEYS.scrapedOrdersBuffer);
-  const tab = await getActiveTab();
-  renderScraperPanel(tab);
-}
-
-function renderScraperPanel(tab) {
-  const onOrdersPage = tab && tab.url && isAmazonOrderHistoryUrl(tab.url);
-  const hasOrders = currentScrapedOrders.length > 0;
-
-  scraperPanelEl.hidden = !onOrdersPage && !hasOrders;
-
-  if (scraperPanelEl.hidden) {
-    return;
-  }
-
-  const uniqueOrderIds = new Set(currentScrapedOrders.map((r) => r.orderId)).size;
-
-  scraperCountEl.hidden = !hasOrders;
-  scraperCountEl.textContent = hasOrders
-    ? `${currentScrapedOrders.length} line item${currentScrapedOrders.length === 1 ? "" : "s"} across ${uniqueOrderIds} order${uniqueOrderIds === 1 ? "" : "s"} collected`
-    : "";
-
-  scrapePageButtonEl.hidden = !onOrdersPage;
-  buildScrapedButtonEl.hidden = !hasOrders;
-  clearScrapedButtonEl.hidden = !hasOrders;
-
-  if (!hasOrders) {
-    scraperStatusEl.textContent = "Collect orders from this page to build your profile without a backend.";
-  }
-}
-
-function isAmazonOrderHistoryUrl(url) {
-  try {
-    const parsed = new URL(url);
-    const isAmazon = parsed.hostname === "www.amazon.com" || parsed.hostname === "amazon.com";
-
-    if (!isAmazon) {
-      return false;
-    }
-
-    return (
-      parsed.pathname.startsWith("/your-orders") ||
-      parsed.pathname.startsWith("/gp/your-account") ||
-      parsed.pathname.startsWith("/gp/css/order-history")
-    );
-  } catch (_error) {
-    return false;
-  }
-}
-
-async function loadBootstrapState() {
   const stored = await chrome.storage.local.get(Object.values(STORAGE_KEYS));
-  const preferredSize = normalizePreferredSize(stored[STORAGE_KEYS.preferredShoeSize]) || DEFAULT_PREFERRED_SHOE_SIZE;
-  let profile = isValidProfile(stored[STORAGE_KEYS.orderPreferenceProfile])
-    ? stored[STORAGE_KEYS.orderPreferenceProfile]
-    : null;
 
-  if (!profile) {
-    try {
-      const backendProfile = await window.AmazonOrderProfile.fetchStoredPreferenceProfile();
-
-      if (isValidProfile(backendProfile.profile)) {
-        profile = backendProfile.profile;
-      }
-    } catch (_error) {
-      // Backend snapshot unavailable — continue with local-only bootstrap.
-    }
-  }
-
-  const importState = normalizeImportState(stored[STORAGE_KEYS.orderImportState], profile);
-  const bootstrapUpdate = {
-    [STORAGE_KEYS.preferredShoeSize]: preferredSize,
-    [STORAGE_KEYS.orderImportState]: importState
-  };
-
-  if (profile) {
-    bootstrapUpdate[STORAGE_KEYS.orderPreferenceProfile] = profile;
-  }
-
-  await chrome.storage.local.set(bootstrapUpdate);
-
-  const scrapedOrders = Array.isArray(stored[STORAGE_KEYS.scrapedOrdersBuffer])
+  currentPreferredSize = normalizeSize(stored[STORAGE_KEYS.preferredShoeSize]) || DEFAULT_SHOE_SIZE;
+  currentScrapedOrders = Array.isArray(stored[STORAGE_KEYS.scrapedOrdersBuffer])
     ? stored[STORAGE_KEYS.scrapedOrdersBuffer]
     : [];
+  currentProfile = isValidProfile(stored[STORAGE_KEYS.orderPreferenceProfile])
+    ? stored[STORAGE_KEYS.orderPreferenceProfile]
+    : null;
+  currentEcoStats = stored[STORAGE_KEYS.ecoStats] || null;
+  await syncProfileWithBackend();
 
-  return {
-    preferredSize,
-    profile,
-    importState,
-    scrapedOrders
-  };
+  const tab = await getActiveTab();
+  render(tab);
+  await loadCart(tab);
 }
 
-async function loadCurrentCart() {
-  try {
-    setCartStatus("Reading the current tab…", "loading");
+// ── Render ───────────────────────────────────────────────────────────────────
 
-    const tab = await getActiveTab();
+function render(tab) {
+  const onOrdersPage = tab && tab.url && isAmazonOrderHistoryUrl(tab.url);
+  const hasScraped = currentScrapedOrders.length > 0;
+  const hasProfile = Boolean(currentProfile);
 
-    if (!tab || !tab.id || !tab.url) {
-      clearCartResults();
-      setCartStatus("No active tab is available.", "error");
-      return;
+  // Show profile panel if profile exists, else onboard
+  onboardPanelEl.hidden = hasProfile;
+  profilePanelEl.hidden = !hasProfile;
+
+  if (!hasProfile) {
+    // Onboard state
+    if (onOrdersPage) {
+      setStateBadge("idle", "orders page detected");
+      stateDetailEl.textContent = "Click below to automatically scan all your order history pages.";
+      ordersLinkEl.hidden = true;
+    } else {
+      setStateBadge("idle", "no profile yet");
+      stateDetailEl.textContent = "Go to Amazon Orders to scan your history.";
+      ordersLinkEl.hidden = false;
+    }
+    profileSyncStatusEl.hidden = true;
+    profileSyncStatusEl.textContent = "";
+  } else {
+    // Profile exists
+    profileOrdersEl.textContent = currentProfile.orderCount || 0;
+    profileUpdatedEl.textContent = formatDate(currentProfile.generatedAt);
+
+    if (currentEcoStats) {
+      ecoCo2El.textContent = `~${currentEcoStats.lifetimeCo2Kg} kg`;
+      ecoWasteEl.textContent = currentEcoStats.returnCount > 0
+        ? `~${currentEcoStats.returnWasteLbs} lbs`
+        : "none";
     }
 
-    if (!isSupportedAmazonCartUrl(tab.url)) {
-      clearCartResults();
-      setCartStatus("Open your Amazon.com cart page to inspect the current cart.", "idle");
-      return;
+    profileSyncStatusEl.hidden = !profileSyncMessage;
+    profileSyncStatusEl.textContent = profileSyncMessage;
+  }
+
+  // Scraper panel: show on orders page OR if we have collected orders
+  scraperPanelEl.hidden = !onOrdersPage && !hasScraped;
+
+  if (!scraperPanelEl.hidden) {
+    scrapeAllBtnEl.hidden = !onOrdersPage;
+    scrapePageBtnEl.hidden = !onOrdersPage;
+    scraperCountEl.hidden = !hasScraped;
+    buildBtnEl.hidden = !hasScraped;
+    clearBtnEl.hidden = !hasScraped;
+
+    if (hasScraped) {
+      const uniqueOrders = new Set(currentScrapedOrders.map((r) => r.orderId)).size;
+      scraperCountEl.textContent = `${currentScrapedOrders.length} items across ${uniqueOrders} orders collected`;
     }
 
-    await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      files: ["content.js"]
-    });
-
-    const results = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: () => {
-        if (typeof window.__amazonCartReaderParse !== "function") {
-          return {
-            success: false,
-            error: "The cart parser is not available on this page."
-          };
-        }
-
-        return window.__amazonCartReaderParse();
-      }
-    });
-
-    const payload = results && results[0] ? results[0].result : null;
-
-    if (!payload || !payload.success || !payload.data) {
-      clearCartResults();
-      setCartStatus(payload && payload.error ? payload.error : "Could not read the current cart.", "error");
-      return;
+    if (!scraperStatusEl.textContent) {
+      scraperStatusEl.textContent = onOrdersPage
+        ? "Scan this page or all pages to build your eco profile."
+        : "";
     }
-
-    lastCartData = payload.data;
-    renderCart(lastCartData, currentPreferredSize);
-  } catch (error) {
-    clearCartResults();
-    setCartStatus(error && error.message ? error.message : "Unexpected cart parsing error.", "error");
   }
 }
 
-async function getActiveTab() {
-  const [tab] = await chrome.tabs.query({
-    active: true,
-    currentWindow: true
-  });
+function renderEcoProfile() {
+  if (!currentEcoStats) return;
 
-  return tab;
+  ecoCo2El.textContent = `~${currentEcoStats.lifetimeCo2Kg} kg`;
+  ecoWasteEl.textContent = currentEcoStats.returnCount > 0
+    ? `~${currentEcoStats.returnWasteLbs} lbs`
+    : "none";
 }
 
-function isSupportedAmazonCartUrl(url) {
-  try {
-    const parsed = new URL(url);
-    const isAmazon = parsed.hostname === "www.amazon.com" || parsed.hostname === "amazon.com";
-
-    if (!isAmazon) {
-      return false;
-    }
-
-    return parsed.pathname.startsWith("/gp/cart") || parsed.pathname.startsWith("/cart");
-  } catch (error) {
-    return false;
-  }
+function setStateBadge(tone, label) {
+  stateBadgeEl.className = `state-badge state-badge--${tone}`;
+  stateBadgeEl.textContent = label;
 }
 
-function renderProfileSection() {
-  const copy = CONNECTION_STATE_COPY[currentImportState.status] || CONNECTION_STATE_COPY[CONNECTION_STATES.NOT_CONNECTED];
-  const detail = currentImportState.errorMessage || currentImportState.detail || copy.detail;
+// ── Cart ─────────────────────────────────────────────────────────────────────
 
-  connectionStateBadgeEl.textContent = copy.label;
-  connectionStateBadgeEl.className = `state-badge state-badge--${copy.tone}`;
-  connectionStateDetailEl.textContent = detail;
-  connectOrdersButtonEl.disabled = isBusyConnectionState(currentImportState.status);
-  welcomePanelEl.hidden = Boolean(currentProfile);
-  profileSummaryPanelEl.hidden = !currentProfile;
-
-  if (!currentProfile) {
+async function loadCart(tab) {
+  if (!tab || !tab.url || !isAmazonCartUrl(tab.url)) {
+    cartSectionEl.hidden = true;
     return;
   }
 
-  profileOrderCountEl.textContent = String(currentProfile.orderCount || 0);
-  profileLineItemCountEl.textContent = String(currentProfile.lineItemCount || 0);
-  profileUpdatedAtEl.textContent = formatTimestamp(currentProfile.generatedAt);
-  profileTopColorsEl.textContent = formatTopEntryList(currentProfile.topColors);
-  profileTopSizesEl.textContent = formatTopEntryList(currentProfile.topSizes);
-  profileTopFlavorsEl.textContent = formatTopEntryList(currentProfile.topFlavors);
-  profileTopScentsEl.textContent = formatTopEntryList(currentProfile.topScents);
-  profileTopCategoriesEl.textContent = formatTopEntryList(currentProfile.topCategories);
-  profileTopBrandsEl.textContent = formatTopEntryList(currentProfile.topBrands);
-}
+  cartSectionEl.hidden = false;
+  cartStatusEl.textContent = "Reading cart…";
 
-async function persistImportState(importState) {
-  currentImportState = importState;
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => typeof window.__amazonCartReaderParse === "function"
+        ? window.__amazonCartReaderParse()
+        : { success: false, error: "Cart parser not loaded." }
+    });
 
-  await chrome.storage.local.set({
-    [STORAGE_KEYS.orderImportState]: importState
-  });
-}
+    const payload = results?.[0]?.result;
 
-function normalizeImportState(storedState, profile) {
-  if (storedState && CONNECTION_STATE_COPY[storedState.status]) {
-    if (storedState.status === CONNECTION_STATES.PROFILE_READY && !profile) {
-      return createImportState(CONNECTION_STATES.NOT_CONNECTED);
+    if (!payload?.success || !payload.data) {
+      cartStatusEl.textContent = payload?.error || "Could not read cart.";
+      return;
     }
 
-    return {
-      status: storedState.status,
-      detail: storedState.detail || CONNECTION_STATE_COPY[storedState.status].detail,
-      errorMessage: storedState.errorMessage || "",
-      updatedAt: storedState.updatedAt || new Date().toISOString()
-    };
+    await renderCart(payload.data);
+  } catch (err) {
+    cartStatusEl.textContent = err?.message || "Cart read failed.";
   }
-
-  if (profile) {
-    return createImportState(
-      CONNECTION_STATES.PROFILE_READY,
-      `Profile ready. Indexed ${profile.orderCount || 0} order${profile.orderCount === 1 ? "" : "s"} and stored the preference profile locally.`
-    );
-  }
-
-  return createImportState(CONNECTION_STATES.NOT_CONNECTED);
 }
 
-function createImportState(status, detail, errorMessage) {
-  const copy = CONNECTION_STATE_COPY[status] || CONNECTION_STATE_COPY[CONNECTION_STATES.NOT_CONNECTED];
-
-  return {
-    status,
-    detail: detail || copy.detail,
-    errorMessage: errorMessage || "",
-    updatedAt: new Date().toISOString()
-  };
-}
-
-function isBusyConnectionState(status) {
-  return status === CONNECTION_STATES.CONNECTING || status === CONNECTION_STATES.INDEXING_ORDERS;
-}
-
-function isValidProfile(profile) {
-  return Boolean(profile && typeof profile === "object" && typeof profile.orderCount === "number");
-}
-
-function renderCart(data, preferredSize) {
+async function renderCart(data) {
   const items = Array.isArray(data.items) ? data.items : [];
-  const evaluatedItems = items.map((item) => evaluateItem(item, preferredSize));
-  const warningItems = evaluatedItems.filter((item) => item.warningText);
-  const capturedAt = data.capturedAt ? new Date(data.capturedAt) : null;
-  const capturedAtText = capturedAt && !Number.isNaN(capturedAt.getTime())
-    ? capturedAt.toLocaleString()
-    : "Unknown time";
 
+  if (!items.length) {
+    cartStatusEl.textContent = "Cart is empty.";
+    return;
+  }
+
+  cartStatusEl.textContent = "";
+
+  // Eco cart score
+  const ecoScore = window.EcoEngine?.scoreCart(items, currentEcoStats);
+
+  if (ecoScore) {
+    ecoGradeBadgeEl.textContent = `🌿 ${ecoScore.grade}`;
+    ecoGradeBadgeEl.className = `eco-grade eco-grade--${ecoScore.grade}`;
+
+    if (ecoScore.warnings.length) {
+      ecoWarningsListEl.innerHTML = "";
+      for (const w of ecoScore.warnings) {
+        const li = document.createElement("li");
+        li.textContent = w;
+        ecoWarningsListEl.appendChild(li);
+      }
+      ecoTipEl.textContent = ecoScore.tip;
+      ecoCartWarningsEl.hidden = false;
+    }
+  }
+
+  // Cart items
+  const analyses = window.ReturnRiskEngine
+    ? await window.ReturnRiskEngine.analyzeCartItems(items, currentProfile || {}, {})
+    : [];
+  const evaluatedItems = items.map((item, index) => evaluateCartItem(item, analyses[index]));
   cartItemsEl.innerHTML = "";
-  subtotalEl.textContent = data.subtotalText || "Unavailable";
-  itemCountEl.textContent = String(evaluatedItems.length);
-  warningCountEl.textContent = String(warningItems.length);
-  summaryEl.hidden = false;
-
-  if (!evaluatedItems.length) {
-    setCartStatus("Your cart looks empty.", "success");
-  } else if (warningItems.length) {
-    setCartStatus(
-      `${warningItems.length} shoe item${warningItems.length === 1 ? "" : "s"} do not match your saved size ${normalizePreferredSize(preferredSize)}.`,
-      "warning"
-    );
-  } else {
-    setCartStatus(
-      `Read ${evaluatedItems.length} item${evaluatedItems.length === 1 ? "" : "s"} from the current cart. No shoe size mismatches found for size ${normalizePreferredSize(preferredSize)}.`,
-      "success"
-    );
-  }
-
   for (const item of evaluatedItems) {
-    cartItemsEl.appendChild(buildItemElement(item));
+    cartItemsEl.appendChild(buildCartItemEl(item));
   }
-
   cartItemsEl.hidden = false;
-  metaEl.hidden = false;
-  metaEl.textContent = `Captured ${capturedAtText}${data.cartUrl ? ` from ${data.cartUrl}` : ""}`;
 }
 
-function buildItemElement(item) {
-  const listItem = document.createElement("li");
-  listItem.className = "item";
-
-  const title = document.createElement("p");
-  title.className = "item__title";
-  title.textContent = item.title || "Untitled cart item";
-  listItem.appendChild(title);
-
-  const meta = document.createElement("div");
-  meta.className = "item__meta";
-  meta.appendChild(buildPill(item.priceText || "Price unavailable"));
-  meta.appendChild(buildPill(item.quantityText || "Quantity unavailable"));
-
-  if (item.sizeText) {
-    meta.appendChild(buildPill(`Size: ${item.sizeText}`));
-  }
-
-  if (item.warningText) {
-    meta.appendChild(buildPill("Mismatch", "warning"));
-  }
-
-  listItem.appendChild(meta);
-
-  if (item.productUrl) {
-    const link = document.createElement("a");
-    link.className = "item__link";
-    link.href = item.productUrl;
-    link.target = "_blank";
-    link.rel = "noreferrer";
-    link.textContent = "Open product";
-    listItem.appendChild(link);
-  }
-
-  if (item.warningText) {
-    const warning = document.createElement("p");
-    warning.className = "item__warning";
-    warning.textContent = item.warningText;
-    listItem.appendChild(warning);
-  }
-
-  return listItem;
-}
-
-function buildPill(text, tone) {
-  const pill = document.createElement("span");
-  pill.className = tone ? `pill pill--${tone}` : "pill";
-  pill.textContent = text;
-  return pill;
-}
-
-function evaluateItem(item, preferredSize) {
-  const normalizedPreferredSize = normalizePreferredSize(preferredSize);
-  const normalizedItemSize = normalizePreferredSize(item.sizeText);
-  const isMismatch = Boolean(
-    item.isShoe
-      && normalizedPreferredSize
-      && normalizedItemSize
-      && normalizedPreferredSize !== normalizedItemSize
-  );
+function evaluateCartItem(item, analysis) {
+  const prefSize = normalizeSize(currentPreferredSize);
+  const itemSize = normalizeSize(item.sizeText);
+  const isMismatch = item.isShoe && prefSize && itemSize && prefSize !== itemSize;
+  const finalRisk = analysis && analysis.final ? analysis.final : null;
 
   return {
     ...item,
-    warningText: isMismatch
-      ? `Warning: this shoe is size ${item.sizeText}, not your saved size ${normalizedPreferredSize}.`
-      : ""
+    warningText: isMismatch ? `Size ${item.sizeText} — your saved size is ${prefSize}` : "",
+    riskLabel: finalRisk ? finalRisk.label : "",
+    accidentalLabel: finalRisk ? finalRisk.accidentalLabel : "",
+    riskProbability: finalRisk ? finalRisk.return_probability : 0,
+    accidentalProbability: finalRisk ? finalRisk.accidental_order_probability : 0,
+    recommendation: finalRisk ? finalRisk.recommended_action : "keep",
+    reason: finalRisk ? finalRisk.primary_reason : "none",
+    explanation: finalRisk ? finalRisk.explanation : "",
+    sustainabilityMessage: finalRisk ? finalRisk.sustainability_message : "",
+    sustainability: finalRisk ? finalRisk.sustainability : null
   };
 }
 
-function normalizePreferredSize(value) {
-  if (!value) {
-    return "";
+function buildCartItemEl(item) {
+  const li = document.createElement("li");
+  li.className = "cart-item";
+
+  const title = document.createElement("p");
+  title.className = "cart-item__title";
+  title.textContent = item.title || "Unknown item";
+  li.appendChild(title);
+
+  const meta = document.createElement("div");
+  meta.className = "cart-item__meta";
+  if (item.priceText) meta.appendChild(makePill(item.priceText));
+  if (item.quantityText) meta.appendChild(makePill(item.quantityText));
+  if (item.sizeText) meta.appendChild(makePill(`Size: ${item.sizeText}`));
+  if (item.warningText) meta.appendChild(makePill("⚠ Size mismatch", "warn"));
+  if (item.riskLabel) meta.appendChild(makePill(item.riskLabel, item.riskProbability >= 0.7 ? "risk-high" : item.riskProbability >= 0.45 ? "risk-medium" : "risk-low"));
+  if (item.accidentalLabel) meta.appendChild(makePill(item.accidentalLabel, "accidental"));
+  if (item.sustainability && item.sustainability.scorePenalty > 0) {
+    meta.appendChild(makePill(`Eco penalty: ${item.sustainability.scorePenalty}`));
+  }
+  li.appendChild(meta);
+
+  if (item.warningText) {
+    const warn = document.createElement("p");
+    warn.className = "cart-item__warning";
+    warn.textContent = item.warningText;
+    li.appendChild(warn);
   }
 
-  return String(value)
-    .trim()
-    .replace(/^size\s*/i, "")
-    .replace(/\s+/g, " ")
-    .toLowerCase();
-}
-
-function setCartStatus(message, tone) {
-  statusEl.hidden = false;
-  statusEl.className = `status status--${tone}`;
-  statusEl.textContent = message;
-}
-
-function clearCartResults() {
-  summaryEl.hidden = true;
-  cartItemsEl.hidden = true;
-  metaEl.hidden = true;
-  cartItemsEl.innerHTML = "";
-}
-
-async function tryPersistOrdersToBackend(records, source) {
-  try {
-    const result = await window.AmazonOrderProfile.persistImportedOrderHistory(records, { source });
-    return { ok: true, result };
-  } catch (_error) {
-    return { ok: false };
-  }
-}
-
-async function tryPersistProfileToBackend(profile, source) {
-  try {
-    const result = await window.AmazonOrderProfile.persistPreferenceProfile(profile, { source });
-    return { ok: true, result };
-  } catch (_error) {
-    return { ok: false };
-  }
-}
-
-function buildBackendSyncNote(ordersPersistence, profilePersistence) {
-  if (ordersPersistence && ordersPersistence.ok && profilePersistence && profilePersistence.ok) {
-    return " Synced the orders and profile snapshot to backend SQLite.";
+  if (item.explanation) {
+    const advice = document.createElement("p");
+    advice.className = "cart-item__advice";
+    advice.textContent = `${toActionLabel(item.recommendation)}: ${item.explanation}`;
+    li.appendChild(advice);
   }
 
-  if (profilePersistence && profilePersistence.ok) {
-    return " Synced the profile snapshot to backend SQLite.";
+  if (item.sustainabilityMessage) {
+    const sustainability = document.createElement("p");
+    sustainability.className = "cart-item__sustainability";
+    sustainability.textContent = item.sustainabilityMessage;
+    li.appendChild(sustainability);
   }
 
-  if (ordersPersistence && ordersPersistence.ok) {
-    return " Synced the orders to backend SQLite.";
-  }
-
-  return "";
+  return li;
 }
 
-function mergeWithAiProfile(ruleProfile, aiProfile) {
-  const pick = (aiList, ruleList) => (aiList && aiList.length ? aiList : ruleList);
-
-  return {
-    ...ruleProfile,
-    topColors: pick(aiProfile.topColors, ruleProfile.topColors),
-    topSizes: pick(aiProfile.topSizes, ruleProfile.topSizes),
-    topFlavors: pick(aiProfile.topFlavors, ruleProfile.topFlavors),
-    topScents: pick(aiProfile.topScents, ruleProfile.topScents),
-    topCategories: pick(aiProfile.topCategories, ruleProfile.topCategories),
-    topBrands: pick(aiProfile.topBrands, ruleProfile.topBrands),
-    aiEnhanced: true,
-    aiModel: aiProfile.model || ""
-  };
+function makePill(text, tone) {
+  const span = document.createElement("span");
+  span.className = tone ? `pill pill--${tone}` : "pill";
+  span.textContent = text;
+  return span;
 }
 
-function formatTopEntryList(entries) {
-  if (!Array.isArray(entries) || !entries.length) {
-    return "No signal yet";
-  }
+// ── Scrape handlers ──────────────────────────────────────────────────────────
 
-  return entries.map((entry) => entry.value).join(", ");
-}
+async function handleScrapeAll() {
+  if (isBackgroundCrawlInProgress) return;
 
-function formatTimestamp(value) {
-  const date = value ? new Date(value) : null;
+  const tab = await getActiveTab();
+  const startUrl = tab?.url && isAmazonOrderHistoryUrl(tab.url) ? tab.url : AMAZON_ORDERS_URL;
 
-  if (!date || Number.isNaN(date.getTime())) {
-    return "-";
-  }
-
-  return date.toLocaleString();
-}
-
-function waitForUiTick() {
-  return new Promise((resolve) => {
-    window.setTimeout(resolve, 50);
-  });
-}
-
-async function scrapeOrdersFromTab(tabId) {
-  await chrome.scripting.executeScript({
-    target: { tabId },
-    files: ["orders-scraper.js"]
-  });
-
-  const results = await chrome.scripting.executeScript({
-    target: { tabId },
-    func: () => window.__amazonOrdersScrapeCurrentPage()
-  });
-
-  return results && results[0] ? results[0].result : null;
-}
-
-async function buildProfileFromRecords(records, successDetail) {
-  await persistImportState(createImportState(
-    CONNECTION_STATES.INDEXING_ORDERS,
-    `Indexing ${records.length} order record${records.length === 1 ? "" : "s"}…`
-  ));
-  renderProfileSection();
-  await waitForUiTick();
-
-  currentProfile = window.AmazonOrderProfile.buildPreferenceProfile(records);
+  setScrapeBusy(true);
+  setStateBadge("scanning", "scanning…");
+  scraperStatusEl.textContent = "Starting background crawl across all order pages…";
 
   try {
-    const aiProfile = await window.AmazonOrderProfile.fetchAiPreferenceProfile({
-      records
-    });
-    currentProfile = mergeWithAiProfile(currentProfile, aiProfile);
-  } catch (_aiError) {
-    // AI unavailable — keep rule-based profile.
-  }
+    const response = await sendRuntimeMessage({ type: "crawlAmazonOrders", startUrl, maxPages: BACKGROUND_CRAWL_MAX_PAGES });
 
-  await chrome.storage.local.set({
-    [STORAGE_KEYS.orderPreferenceProfile]: currentProfile
-  });
-  await tryPersistProfileToBackend(currentProfile, "popup");
-  await persistImportState(createImportState(CONNECTION_STATES.PROFILE_READY, successDetail));
-  renderProfileSection();
-}
-
-function mergeScrapedOrders(existing, incoming) {
-  const merged = [];
-  const seen = new Set();
-
-  for (const record of [...existing, ...incoming]) {
-    const key = [
-      String(record && record.orderId ? record.orderId : ""),
-      String(record && record.asin ? record.asin : ""),
-      String(record && record.productTitle ? record.productTitle : "")
-    ].join("::");
-
-    if (!key || seen.has(key)) {
-      continue;
+    if (!response?.success) {
+      throw new Error(response?.error || "Crawl failed.");
     }
 
+    const records = Array.isArray(response.records) ? response.records : [];
+    currentScrapedOrders = mergeOrders(currentScrapedOrders, records);
+    await chrome.storage.local.set({ [STORAGE_KEYS.scrapedOrdersBuffer]: currentScrapedOrders });
+    await persistOrdersToBackend(records);
+
+    const added = records.length;
+    const pages = response.pagesVisited;
+    scraperStatusEl.textContent = `Collected ${added} items from ${pages} page${pages === 1 ? "" : "s"}. Click Build to create your eco profile.`;
+
+    render(tab);
+
+    // Auto-build if we got records
+    if (currentScrapedOrders.length) {
+      await buildProfile(`Scanned ${pages} page${pages === 1 ? "" : "s"}, ${currentScrapedOrders.length} items indexed.`);
+    }
+  } catch (err) {
+    scraperStatusEl.textContent = err?.message || "Crawl failed.";
+    setStateBadge("error", "error");
+  } finally {
+    setScrapeBusy(false);
+  }
+}
+
+async function handleScrapePage() {
+  const tab = await getActiveTab();
+  if (!tab?.id) return;
+
+  setScrapeBusy(true);
+  scraperStatusEl.textContent = "Scraping this page…";
+
+  try {
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["orders-scraper.js"] });
+
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => window.__amazonOrdersScrapeCurrentPage()
+    });
+
+    const payload = results?.[0]?.result;
+
+    if (!payload?.success || !payload.records?.length) {
+      scraperStatusEl.textContent = payload?.error || "No orders found on this page.";
+      return;
+    }
+
+    currentScrapedOrders = mergeOrders(currentScrapedOrders, payload.records);
+    await chrome.storage.local.set({ [STORAGE_KEYS.scrapedOrdersBuffer]: currentScrapedOrders });
+    await persistOrdersToBackend(payload.records);
+    scraperStatusEl.textContent = `Collected ${payload.records.length} items from this page.`;
+    render(tab);
+  } catch (err) {
+    scraperStatusEl.textContent = err?.message || "Scrape failed.";
+  } finally {
+    setScrapeBusy(false);
+  }
+}
+
+async function handleBuild() {
+  if (!currentScrapedOrders.length) return;
+  await buildProfile(`Profile built from ${currentScrapedOrders.length} items.`);
+}
+
+async function handleClear() {
+  currentScrapedOrders = [];
+  await chrome.storage.local.remove(STORAGE_KEYS.scrapedOrdersBuffer);
+  scraperStatusEl.textContent = "Cleared.";
+  const tab = await getActiveTab();
+  render(tab);
+}
+
+async function handleRescan() {
+  currentProfile = null;
+  currentEcoStats = null;
+  currentScrapedOrders = [];
+  await chrome.storage.local.remove([
+    STORAGE_KEYS.orderPreferenceProfile,
+    STORAGE_KEYS.scrapedOrdersBuffer,
+    STORAGE_KEYS.ecoStats
+  ]);
+  const tab = await getActiveTab();
+  render(tab);
+}
+
+// ── Build profile ────────────────────────────────────────────────────────────
+
+async function buildProfile(successDetail) {
+  setStateBadge("scanning", "building profile…");
+  scraperStatusEl.textContent = `Indexing ${currentScrapedOrders.length} items…`;
+
+  currentProfile = window.AmazonOrderProfile.buildPreferenceProfile(currentScrapedOrders);
+  currentEcoStats = window.EcoEngine.computeEcoStats(currentScrapedOrders);
+
+  await chrome.storage.local.set({
+    [STORAGE_KEYS.orderPreferenceProfile]: currentProfile,
+    [STORAGE_KEYS.ecoStats]: currentEcoStats
+  });
+
+  const persisted = await persistProfileToBackend(currentProfile);
+  profileSyncMessage = persisted
+    ? "Profile synced to backend SQLite."
+    : "Profile saved locally (backend optional/unavailable).";
+
+  setStateBadge("ready", "profile ready");
+  scraperStatusEl.textContent = successDetail || "Profile ready.";
+
+  const tab = await getActiveTab();
+  render(tab);
+  renderEcoProfile();
+
+  // Fetch Gemini recommendation
+  await loadAiRecommendation();
+}
+
+async function loadAiRecommendation() {
+  if (!currentProfile || !currentEcoStats) return;
+
+  aiRecLoadingEl.hidden = false;
+  aiRecPanelEl.hidden = true;
+
+  try {
+    const rec = await window.EcoEngine.getAiRecommendation(currentProfile, currentEcoStats);
+
+    if (!rec) return;
+
+    aiRecTextEl.textContent = rec.summary || "";
+    aiTipsListEl.innerHTML = "";
+
+    for (const tip of (rec.tips || []).slice(0, 3)) {
+      const li = document.createElement("li");
+      li.textContent = tip;
+      aiTipsListEl.appendChild(li);
+    }
+
+    aiRecPanelEl.hidden = false;
+  } catch (_err) {
+    // AI unavailable — show nothing, don't fake it
+  } finally {
+    aiRecLoadingEl.hidden = true;
+  }
+}
+
+// ── Background crawl message handler ─────────────────────────────────────────
+
+function handleRuntimeMessage(message) {
+  if (!message || message.type !== "crawlAmazonOrdersProgress") return;
+
+  const { status, detail, pagesVisited, recordsCollected } = message;
+
+  if (status === "running") {
+    scraperStatusEl.textContent = `Scanning page ${pagesVisited}… (${recordsCollected} items so far)`;
+  } else if (status === "completed") {
+    scraperStatusEl.textContent = detail || `Completed ${pagesVisited} pages.`;
+  }
+}
+
+// ── Utility ──────────────────────────────────────────────────────────────────
+
+function setScrapeBusy(busy) {
+  isBackgroundCrawlInProgress = busy;
+  scrapeAllBtnEl.disabled = busy;
+  scrapePageBtnEl.disabled = busy;
+  buildBtnEl.disabled = busy;
+}
+
+function mergeOrders(existing, incoming) {
+  const merged = [...existing];
+  const seen = new Set(existing.map((r) => `${r.orderId}::${r.asin || ""}::${r.productTitle}`));
+
+  for (const r of incoming) {
+    const key = `${r.orderId}::${r.asin || ""}::${r.productTitle}`;
+    if (!key || seen.has(key)) continue;
     seen.add(key);
-    merged.push(record);
+    merged.push(r);
   }
 
   return merged;
 }
 
-function looksLikeExampleData(records) {
+function isValidProfile(p) {
+  return Boolean(p && typeof p === "object" && typeof p.orderCount === "number");
+}
+
+function normalizeSize(value) {
+  if (!value) return "";
+  return String(value).trim().replace(/^size\s*/i, "").replace(/\s+/g, " ").toLowerCase();
+}
+
+function isAmazonOrderHistoryUrl(url) {
+  try {
+    const p = new URL(url);
+    const host = p.hostname;
+    if (host !== "www.amazon.com" && host !== "amazon.com") return false;
+    return p.pathname.startsWith("/your-orders") || p.pathname.startsWith("/gp/your-account") || p.pathname.startsWith("/gp/css/order-history");
+  } catch { return false; }
+}
+
+function isAmazonCartUrl(url) {
+  try {
+    const p = new URL(url);
+    const host = p.hostname;
+    if (host !== "www.amazon.com" && host !== "amazon.com") return false;
+    return p.pathname.startsWith("/gp/cart") || p.pathname.startsWith("/cart");
+  } catch { return false; }
+}
+
+async function getActiveTab() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tab;
+}
+
+function sendRuntimeMessage(message) {
+  return new Promise((resolve, reject) => {
+    chrome.runtime.sendMessage(message, (response) => {
+      const err = chrome.runtime.lastError;
+      if (err) { reject(new Error(err.message)); return; }
+      resolve(response);
+    });
+  });
+}
+
+function formatDate(iso) {
+  if (!iso) return "";
+  try {
+    return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  } catch { return ""; }
+}
+
+function toActionLabel(action) {
+  const labels = {
+    keep: "Looks intentional",
+    review_size: "Review size",
+    compare_with_past_purchase: "Compare with past purchases",
+    confirm_order: "Confirm this is intentional",
+    remove_duplicate: "Remove duplicate",
+    switch_variant: "Switch to preferred variant"
+  };
+
+  return labels[action] || "Review item";
+}
+
+async function syncProfileWithBackend() {
+  if (!window.AmazonOrderProfile || typeof window.AmazonOrderProfile.fetchStoredPreferenceProfile !== "function") {
+    return;
+  }
+
+  try {
+    const response = await window.AmazonOrderProfile.fetchStoredPreferenceProfile();
+    const backendProfile = response && response.profile ? response.profile : null;
+
+    if (!isValidProfile(backendProfile)) {
+      return;
+    }
+
+    if (!currentProfile || isProfileNewer(backendProfile, currentProfile)) {
+      currentProfile = backendProfile;
+      await chrome.storage.local.set({ [STORAGE_KEYS.orderPreferenceProfile]: currentProfile });
+      profileSyncMessage = "Loaded latest profile from backend.";
+      return;
+    }
+
+    if (isProfileNewer(currentProfile, backendProfile)) {
+      const persisted = await persistProfileToBackend(currentProfile);
+      if (persisted) {
+        profileSyncMessage = "Updated backend profile to latest local version.";
+      }
+      return;
+    }
+
+    profileSyncMessage = "Local and backend profiles are in sync.";
+  } catch (_error) {
+    if (currentProfile) {
+      profileSyncMessage = "Using local profile (backend unavailable).";
+    }
+  }
+}
+
+function isProfileNewer(left, right) {
+  const leftTs = Date.parse(left && left.generatedAt ? left.generatedAt : "") || 0;
+  const rightTs = Date.parse(right && right.generatedAt ? right.generatedAt : "") || 0;
+  return leftTs > rightTs;
+}
+
+async function persistProfileToBackend(profile) {
+  if (!window.AmazonOrderProfile || typeof window.AmazonOrderProfile.persistPreferenceProfile !== "function") {
+    return false;
+  }
+
+  try {
+    await window.AmazonOrderProfile.persistPreferenceProfile(profile, { source: "popup" });
+    return true;
+  } catch (_error) {
+    return false;
+  }
+}
+
+async function persistOrdersToBackend(records) {
   if (!Array.isArray(records) || !records.length) {
     return false;
   }
 
-  const amazonOrderIdPattern = /^\d{3}-\d{7}-\d{7}$/;
-  const exampleOrderIdPattern = /^ORDER-\d+$/i;
-  const exampleCount = records.filter((record) => {
-    const orderId = String(record && record.orderId ? record.orderId : "").trim();
+  if (!window.AmazonOrderProfile || typeof window.AmazonOrderProfile.persistImportedOrderHistory !== "function") {
+    return false;
+  }
 
-    if (!orderId) {
-      return false;
-    }
-
-    return exampleOrderIdPattern.test(orderId) && !amazonOrderIdPattern.test(orderId);
-  }).length;
-
-  return exampleCount >= Math.ceil(records.length * 0.8);
+  try {
+    await window.AmazonOrderProfile.persistImportedOrderHistory(records, { source: "popup-scrape" });
+    return true;
+  } catch (_error) {
+    return false;
+  }
 }

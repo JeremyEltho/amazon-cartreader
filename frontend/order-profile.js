@@ -140,6 +140,48 @@
     "candle"
   ];
 
+  const CONSUMABLE_CATEGORY_HINTS = [
+    "grocery",
+    "beverages",
+    "supplements",
+    "protein powder",
+    "protein bars",
+    "skincare",
+    "haircare",
+    "household",
+    "pharmacy"
+  ];
+
+  const CONSUMABLE_TITLE_KEYWORDS = [
+    "shampoo",
+    "conditioner",
+    "soap",
+    "cleanser",
+    "moisturizer",
+    "sunscreen",
+    "serum",
+    "detergent",
+    "vitamin",
+    "supplement",
+    "protein",
+    "coffee",
+    "tea",
+    "snack",
+    "crackers",
+    "lotion",
+    "body wash",
+    "toothpaste",
+    "deodorant",
+    "test strips"
+  ];
+
+  const SIZE_CATEGORY_RULES = [
+    { key: "shoes", pattern: /\b(shoe|shoes|sneaker|sneakers|boot|boots|sandal|sandals|footwear)\b/i },
+    { key: "shirts", pattern: /\b(shirt|tee|t-shirt|crewneck|hoodie|sweater|top)\b/i },
+    { key: "pants", pattern: /\b(pant|pants|jean|jeans|short|shorts|legging|jogger)\b/i },
+    { key: "outerwear", pattern: /\b(jacket|coat|parka|blazer|windbreaker)\b/i }
+  ];
+
   global.AmazonOrderProfile = {
     DEFAULT_ORDER_HISTORY_ENDPOINT,
     FALLBACK_ORDER_HISTORY_ENDPOINTS,
@@ -403,22 +445,35 @@
     const topScents = mapToTopEntries(aggregates.scents);
     const topPackCounts = mapToTopEntries(aggregates.packCounts);
     const topCategories = mapToTopEntries(aggregates.categories);
-    const topBrands = mapToTopEntries(aggregates.brands);
+    const topBrands = rankBrandsByAffinity(normalizedItems);
     const topPriceBuckets = mapToTopEntries(aggregates.priceBuckets);
     const repeatedProducts = mapToTopEntries(aggregates.repeatPurchases);
+    const topSizesByCategory = buildTopSizesByCategory(normalizedItems);
+    const repeatPurchasePatterns = buildRepeatPurchasePatterns(normalizedItems);
+    const possibleReturnSignals = buildPossibleReturnSignals(normalizedItems, topSizesByCategory, topColors);
+    const categoryPriceStats = buildCategoryPriceStats(normalizedItems);
+    const categoryQuantityStats = buildCategoryQuantityStats(normalizedItems);
+    const unusualOneOffPurchases = buildUnusualOneOffPurchases(normalizedItems, topBrands, topColors);
 
     return {
       generatedAt: new Date().toISOString(),
       orderCount,
       lineItemCount,
       totalQuantity,
+      version: `profile-${new Date().toISOString()}`,
       topColors,
       topSizes,
+      topSizesByCategory,
       topFlavors,
       topScents,
       topPackCounts,
       topCategories,
       topBrands,
+      repeatPurchasePatterns,
+      possibleReturnSignals,
+      categoryPriceStats,
+      categoryQuantityStats,
+      unusualOneOffPurchases,
       topPriceBuckets,
       repeatedProducts,
       summary: {
@@ -426,7 +481,8 @@
         topColors: topColors.slice(0, 3).map((entry) => entry.value),
         topSizes: topSizes.slice(0, 3).map((entry) => entry.value),
         topFlavors: topFlavors.slice(0, 3).map((entry) => entry.value),
-        topCategories: topCategories.slice(0, 3).map((entry) => entry.value)
+        topCategories: topCategories.slice(0, 3).map((entry) => entry.value),
+        topSizesByCategory
       }
     };
   }
@@ -485,6 +541,10 @@
     const packCounts = inferPackCounts(context);
     const category = item.category || inferCategory(context);
     const repeatPurchaseKey = buildRepeatPurchaseKey(item);
+    const sizeCategory = inferSizeCategory(category, item.productTitle, item.variantText);
+    const signature = buildProductSignature(item.productTitle, category);
+    const variantSignature = buildVariantSignature(item);
+    const isConsumable = detectConsumableItem(category, item.productTitle, item.variantText);
 
     return {
       orderId: item.orderId,
@@ -505,7 +565,16 @@
       scents,
       packCounts,
       priceBucket: derivePriceBucket(item.unitPrice),
-      repeatPurchaseCount: repeatPurchaseCounts.get(repeatPurchaseKey) || 1
+      repeatPurchaseCount: repeatPurchaseCounts.get(repeatPurchaseKey) || 1,
+      sizeCategory,
+      isConsumable,
+      signature,
+      variantSignature,
+      purchaseTimestamp: parseOrderDate(item.orderDate),
+      primaryColor: colors[0] || "",
+      primarySize: sizes[0] || "",
+      primaryFlavor: flavors[0] || "",
+      primaryScent: scents[0] || ""
     };
   }
 
@@ -739,6 +808,269 @@
     return aggregates;
   }
 
+  function buildTopSizesByCategory(normalizedItems) {
+    const categoryMaps = new Map();
+
+    for (const item of normalizedItems) {
+      if (!item.primarySize || !item.sizeCategory) {
+        continue;
+      }
+
+      if (!categoryMaps.has(item.sizeCategory)) {
+        categoryMaps.set(item.sizeCategory, new Map());
+      }
+
+      incrementValue(categoryMaps.get(item.sizeCategory), item.primarySize, item.quantity);
+    }
+
+    const output = {};
+
+    for (const [category, values] of categoryMaps.entries()) {
+      output[category] = mapToTopEntries(values).slice(0, 3);
+    }
+
+    return output;
+  }
+
+  function rankBrandsByAffinity(normalizedItems) {
+    const brandMap = new Map();
+    const now = Date.now();
+
+    for (const item of normalizedItems) {
+      if (!item.brand) {
+        continue;
+      }
+
+      if (!brandMap.has(item.brand)) {
+        brandMap.set(item.brand, {
+          count: 0,
+          recencyScore: 0,
+          lastPurchasedAt: 0
+        });
+      }
+
+      const entry = brandMap.get(item.brand);
+      const timestamp = item.purchaseTimestamp || 0;
+      const ageDays = timestamp > 0 ? Math.max(0, (now - timestamp) / (1000 * 60 * 60 * 24)) : 365;
+      const recencyWeight = Math.max(0.1, 1 - (ageDays / 365));
+
+      entry.count += item.quantity;
+      entry.recencyScore += recencyWeight;
+      entry.lastPurchasedAt = Math.max(entry.lastPurchasedAt, timestamp);
+    }
+
+    return Array.from(brandMap.entries())
+      .map(([value, entry]) => ({
+        value,
+        count: entry.count,
+        score: round((entry.count * 0.75) + (entry.recencyScore * 0.25)),
+        lastPurchasedAt: entry.lastPurchasedAt ? new Date(entry.lastPurchasedAt).toISOString() : ""
+      }))
+      .sort((left, right) => {
+        if (right.score !== left.score) {
+          return right.score - left.score;
+        }
+
+        return right.count - left.count;
+      })
+      .slice(0, TOP_ENTRY_LIMIT);
+  }
+
+  function buildRepeatPurchasePatterns(normalizedItems) {
+    const groups = new Map();
+
+    for (const item of normalizedItems) {
+      const key = item.signature || buildProductSignature(item.productTitle, item.category);
+
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key,
+          title: item.productTitle,
+          category: item.category || "other",
+          isConsumable: item.isConsumable,
+          purchaseCount: 0,
+          uniqueOrders: new Set(),
+          variants: new Set(),
+          firstPurchasedAt: item.purchaseTimestamp || 0,
+          lastPurchasedAt: item.purchaseTimestamp || 0
+        });
+      }
+
+      const group = groups.get(key);
+      group.purchaseCount += item.quantity;
+      group.uniqueOrders.add(item.orderId);
+      group.variants.add(item.variantSignature || "");
+      group.firstPurchasedAt = Math.min(group.firstPurchasedAt || item.purchaseTimestamp || 0, item.purchaseTimestamp || group.firstPurchasedAt || 0);
+      group.lastPurchasedAt = Math.max(group.lastPurchasedAt || 0, item.purchaseTimestamp || 0);
+      if (!group.isConsumable && item.isConsumable) {
+        group.isConsumable = true;
+      }
+    }
+
+    return Array.from(groups.values())
+      .map((group) => ({
+        signature: group.key,
+        title: group.title,
+        category: group.category,
+        isConsumable: group.isConsumable,
+        purchaseCount: group.purchaseCount,
+        orderCount: group.uniqueOrders.size,
+        variantCount: group.variants.size,
+        firstPurchasedAt: group.firstPurchasedAt ? new Date(group.firstPurchasedAt).toISOString() : "",
+        lastPurchasedAt: group.lastPurchasedAt ? new Date(group.lastPurchasedAt).toISOString() : ""
+      }))
+      .sort((left, right) => right.orderCount - left.orderCount)
+      .slice(0, 25);
+  }
+
+  function buildPossibleReturnSignals(normalizedItems, topSizesByCategory, topColors) {
+    const preferredSizeByCategory = {};
+    const preferredColors = new Set(topColors.slice(0, 4).map((entry) => entry.value));
+
+    for (const [category, entries] of Object.entries(topSizesByCategory || {})) {
+      preferredSizeByCategory[category] = entries[0] ? entries[0].value : "";
+    }
+
+    let sizedItems = 0;
+    let sizeMismatches = 0;
+    let brandedItems = 0;
+    let brandSwitches = 0;
+    let colorTaggedItems = 0;
+    let colorOutliers = 0;
+    let duplicateCandidates = 0;
+    let duplicateEvents = 0;
+
+    const dominantBrandByCategory = buildDominantBrandByCategory(normalizedItems);
+    const recentNonConsumable = new Set();
+
+    const ordered = [...normalizedItems].sort((a, b) => (a.purchaseTimestamp || 0) - (b.purchaseTimestamp || 0));
+
+    for (const item of ordered) {
+      if (item.primarySize && item.sizeCategory && preferredSizeByCategory[item.sizeCategory]) {
+        sizedItems += 1;
+        if (item.primarySize !== preferredSizeByCategory[item.sizeCategory]) {
+          sizeMismatches += 1;
+        }
+      }
+
+      if (item.brand) {
+        brandedItems += 1;
+        const dominantBrand = dominantBrandByCategory.get(item.category || "other");
+        if (dominantBrand && dominantBrand !== item.brand) {
+          brandSwitches += 1;
+        }
+      }
+
+      if (item.primaryColor) {
+        colorTaggedItems += 1;
+        if (preferredColors.size > 0 && !preferredColors.has(item.primaryColor)) {
+          colorOutliers += 1;
+        }
+      }
+
+      if (!item.isConsumable) {
+        duplicateCandidates += 1;
+        if (recentNonConsumable.has(item.signature)) {
+          duplicateEvents += 1;
+        }
+        recentNonConsumable.add(item.signature);
+      }
+    }
+
+    return {
+      sizeMismatchRate: ratio(sizeMismatches, sizedItems),
+      brandSwitchRate: ratio(brandSwitches, brandedItems),
+      colorOutlierRate: ratio(colorOutliers, colorTaggedItems),
+      duplicatePurchaseRate: ratio(duplicateEvents, duplicateCandidates)
+    };
+  }
+
+  function buildCategoryPriceStats(normalizedItems) {
+    const stats = {};
+    const grouped = new Map();
+
+    for (const item of normalizedItems) {
+      if (typeof item.unitPrice !== "number") {
+        continue;
+      }
+
+      const category = item.category || "other";
+      if (!grouped.has(category)) {
+        grouped.set(category, []);
+      }
+      grouped.get(category).push(item.unitPrice);
+    }
+
+    for (const [category, prices] of grouped.entries()) {
+      const sorted = [...prices].sort((a, b) => a - b);
+      const median = sorted[Math.floor(sorted.length / 2)];
+      stats[category] = {
+        median: round(median),
+        p90: round(sorted[Math.floor(sorted.length * 0.9)] || median),
+        count: sorted.length
+      };
+    }
+
+    return stats;
+  }
+
+  function buildCategoryQuantityStats(normalizedItems) {
+    const stats = {};
+    const grouped = new Map();
+
+    for (const item of normalizedItems) {
+      const category = item.category || "other";
+      if (!grouped.has(category)) {
+        grouped.set(category, []);
+      }
+      grouped.get(category).push(item.quantity);
+    }
+
+    for (const [category, quantities] of grouped.entries()) {
+      const total = quantities.reduce((sum, qty) => sum + qty, 0);
+      const average = total / quantities.length;
+      const max = Math.max(...quantities);
+      stats[category] = {
+        average: round(average),
+        max,
+        count: quantities.length
+      };
+    }
+
+    return stats;
+  }
+
+  function buildUnusualOneOffPurchases(normalizedItems, topBrands, topColors) {
+    const topBrandSet = new Set(topBrands.slice(0, 3).map((entry) => entry.value));
+    const topColorSet = new Set(topColors.slice(0, 3).map((entry) => entry.value));
+    const orderFrequencyBySignature = new Map();
+
+    for (const item of normalizedItems) {
+      const signature = item.signature || normalizeSlug(item.productTitle);
+      orderFrequencyBySignature.set(signature, (orderFrequencyBySignature.get(signature) || 0) + 1);
+    }
+
+    return normalizedItems
+      .filter((item) => {
+        if (item.isConsumable) {
+          return false;
+        }
+        const signatureCount = orderFrequencyBySignature.get(item.signature || "") || 0;
+        return signatureCount === 1
+          && item.repeatPurchaseCount === 1
+          && ((item.brand && topBrandSet.size > 0 && !topBrandSet.has(item.brand))
+          || (item.primaryColor && topColorSet.size > 0 && !topColorSet.has(item.primaryColor)));
+      })
+      .slice(0, 10)
+      .map((item) => ({
+        title: item.productTitle,
+        category: item.category || "other",
+        brand: item.brand || "",
+        color: item.primaryColor || "",
+        orderDate: item.orderDate
+      }));
+  }
+
   function incrementEntries(map, values, amount) {
     for (const value of values) {
       incrementValue(map, value, amount);
@@ -764,6 +1096,32 @@
       })
       .slice(0, TOP_ENTRY_LIMIT)
       .map(([value, count]) => ({ value, count }));
+  }
+
+  function buildDominantBrandByCategory(normalizedItems) {
+    const grouped = new Map();
+
+    for (const item of normalizedItems) {
+      if (!item.brand) {
+        continue;
+      }
+
+      const category = item.category || "other";
+      if (!grouped.has(category)) {
+        grouped.set(category, new Map());
+      }
+
+      incrementValue(grouped.get(category), item.brand, item.quantity);
+    }
+
+    const output = new Map();
+
+    for (const [category, brands] of grouped.entries()) {
+      const sorted = mapToTopEntries(brands);
+      output.set(category, sorted[0] ? sorted[0].value : "");
+    }
+
+    return output;
   }
 
   function matchRules(text, rules) {
@@ -865,6 +1223,70 @@
 
   function normalizeSlug(value) {
     return canonicalizePhrase(value).replace(/[^a-z0-9]+/g, "-");
+  }
+
+  function buildProductSignature(title, category) {
+    const reduced = canonicalizePhrase(`${category || ""} ${title || ""}`)
+      .replace(/\b(?:size|color|flavor|scent)\b.*$/i, "")
+      .replace(/\b(?:\d+(\.\d+)?\s*(oz|ounce|ounces|ml|pack|count|ct|ft|inch|inches))\b/gi, "")
+      .replace(/\b(?:black|blue|red|green|white|gray|grey|pink|purple|brown|beige|yellow|orange|silver)\b/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    return normalizeSlug(reduced);
+  }
+
+  function buildVariantSignature(item) {
+    const parts = [
+      item.variantText || "",
+      item.primarySize || "",
+      item.primaryColor || "",
+      item.primaryFlavor || "",
+      item.primaryScent || ""
+    ].filter(Boolean).map((value) => canonicalizePhrase(value));
+
+    return normalizeSlug(parts.join(" "));
+  }
+
+  function inferSizeCategory(category, title, variantText) {
+    const text = `${category || ""} ${title || ""} ${variantText || ""}`;
+
+    for (const rule of SIZE_CATEGORY_RULES) {
+      if (rule.pattern.test(text)) {
+        return rule.key;
+      }
+    }
+
+    return "";
+  }
+
+  function detectConsumableItem(category, title, variantText) {
+    const text = canonicalizePhrase(`${category || ""} ${title || ""} ${variantText || ""}`);
+    const categoryHit = CONSUMABLE_CATEGORY_HINTS.some((hint) => text.includes(hint));
+    const keywordHit = CONSUMABLE_TITLE_KEYWORDS.some((keyword) => text.includes(keyword));
+    const durableOverride = /\b(camera|hubcap|plant stand|drill bit|trellis|security cam|shoe|tumbler|book|charger|wheel)\b/i.test(text);
+    return (categoryHit || keywordHit) && !durableOverride;
+  }
+
+  function parseOrderDate(value) {
+    if (!value) {
+      return 0;
+    }
+
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+
+  function ratio(numerator, denominator) {
+    if (!denominator) {
+      return 0;
+    }
+
+    return round(numerator / denominator);
+  }
+
+  function round(value) {
+    return Math.round((value || 0) * 1000) / 1000;
   }
 
   function countUniqueValues(values) {

@@ -3,142 +3,99 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Amazon Cart Reader</title>
+    <title>EcoCart</title>
     <link rel="stylesheet" href="popup.css">
   </head>
   <body>
     <main class="popup">
-      <header class="popup__header">
-        <p class="eyebrow">Amazon Cart Reader</p>
-        <h1>Return profile + cart check</h1>
-        <p class="subtitle">Build a local preference profile from past orders, then inspect the live Amazon cart.</p>
+
+      <!-- Header -->
+      <header class="header">
+        <div class="header__brand">
+          <span class="header__leaf">🌿</span>
+          <h1 class="header__title">EcoCart</h1>
+        </div>
+        <p class="header__sub">Amazon sustainability tracker</p>
       </header>
 
-      <section class="profile-panel">
-        <div id="welcome-panel" class="profile-panel__welcome">
-          <p class="profile-panel__eyebrow">Startup</p>
-          <h2>Personalize return prediction</h2>
-          <p class="profile-panel__copy">
-            Navigate to your <strong>Amazon orders page</strong> and use the scraper panel to collect your order history — no files needed.
-            Gemini extracts your top colors, sizes, flavors, scents, brands, and categories and stores the profile locally.
-          </p>
+      <!-- Profile / Onboarding section -->
+      <section class="section">
+
+        <!-- Not connected: prompt to scan -->
+        <div id="onboard-panel">
+          <p id="state-badge" class="state-badge state-badge--idle">no profile yet</p>
+          <p id="state-detail" class="state-detail">Scan your Amazon order history to see your environmental impact.</p>
+          <a id="orders-link" class="btn btn--primary" href="https://www.amazon.com/your-orders/orders" target="_blank" rel="noreferrer" hidden>Open Amazon Orders →</a>
         </div>
 
-        <div class="profile-panel__state">
-          <span id="connection-state-badge" class="state-badge state-badge--not-connected">not connected</span>
-          <p id="connection-state-detail" class="profile-panel__detail">
-            Collect real orders from Amazon history or connect a real backend dataset.
-          </p>
-          <button id="connect-orders-button" class="profile-panel__button" type="button">Use real order history</button>
+        <!-- On orders page: scan buttons -->
+        <div id="scraper-panel" hidden>
+          <p id="scraper-status" class="scraper-status"></p>
+          <div class="btn-group">
+            <button id="scrape-all-btn" class="btn btn--primary" type="button">Scan all order pages</button>
+            <button id="scrape-page-btn" class="btn btn--secondary" type="button">Scan this page</button>
+          </div>
+          <p id="scraper-count" class="scraper-count" hidden></p>
+          <button id="build-btn" class="btn btn--primary" type="button" hidden>Build eco profile</button>
+          <button id="clear-btn" class="link-btn" type="button" hidden>Clear collected orders</button>
         </div>
 
-        <section id="scraper-panel" class="scraper-panel" hidden>
-          <p class="profile-panel__eyebrow">Orders page detected</p>
-          <p id="scraper-status" class="profile-panel__detail">Collect orders from this page to build your profile without a backend.</p>
-          <p id="scraper-count" class="scraper-panel__count" hidden></p>
-          <div class="scraper-panel__actions">
-            <button id="scrape-page-button" class="profile-panel__button" type="button">Collect orders from this page</button>
-            <button id="build-scraped-button" class="profile-panel__button profile-panel__button--secondary" type="button" hidden>Build profile from collected orders</button>
+        <!-- Profile ready: eco impact summary -->
+        <div id="profile-panel" hidden>
+          <div class="profile-meta">
+            <span id="profile-orders" class="profile-meta__value">-</span>
+            <span class="profile-meta__label">orders scanned</span>
+            <span class="profile-meta__sep">·</span>
+            <span id="profile-updated" class="profile-meta__label">-</span>
           </div>
-          <button id="clear-scraped-button" class="scraper-panel__clear" type="button" hidden>Clear collected orders</button>
-        </section>
 
-        <section id="profile-summary-panel" class="profile-summary" hidden>
-          <div class="profile-summary__grid">
-            <div>
-              <p class="summary__label">Orders indexed</p>
-              <p id="profile-order-count" class="summary__value">0</p>
+          <div class="eco-summary">
+            <div class="eco-summary__item">
+              <p class="eco-summary__value" id="eco-co2">-</p>
+              <p class="eco-summary__label">est. lifetime CO₂e</p>
             </div>
-            <div>
-              <p class="summary__label">Line items</p>
-              <p id="profile-line-item-count" class="summary__value">0</p>
-            </div>
-            <div>
-              <p class="summary__label">Profile updated</p>
-              <p id="profile-updated-at" class="summary__value">-</p>
+            <div class="eco-summary__item">
+              <p class="eco-summary__value" id="eco-waste">-</p>
+              <p class="eco-summary__label">return waste (lbs)</p>
             </div>
           </div>
 
-          <div class="profile-summary__lists">
-            <div class="profile-list">
-              <p class="profile-list__label">Top colors</p>
-              <p id="profile-top-colors" class="profile-list__value">-</p>
-            </div>
-            <div class="profile-list">
-              <p class="profile-list__label">Top sizes</p>
-              <p id="profile-top-sizes" class="profile-list__value">-</p>
-            </div>
-            <div class="profile-list">
-              <p class="profile-list__label">Top flavors</p>
-              <p id="profile-top-flavors" class="profile-list__value">-</p>
-            </div>
-            <div class="profile-list">
-              <p class="profile-list__label">Top scents</p>
-              <p id="profile-top-scents" class="profile-list__value">-</p>
-            </div>
-            <div class="profile-list">
-              <p class="profile-list__label">Top categories</p>
-              <p id="profile-top-categories" class="profile-list__value">-</p>
-            </div>
-            <div class="profile-list">
-              <p class="profile-list__label">Top brands</p>
-              <p id="profile-top-brands" class="profile-list__value">-</p>
-            </div>
+          <!-- Gemini AI recommendation -->
+          <div id="ai-rec-panel" class="ai-rec" hidden>
+            <p class="ai-rec__label">AI Recommendation</p>
+            <p id="ai-rec-text" class="ai-rec__text"></p>
+            <ul id="ai-tips-list" class="ai-tips"></ul>
           </div>
-        </section>
+          <p id="ai-rec-loading" class="state-detail" hidden>Analyzing your profile with Gemini…</p>
+          <p id="profile-sync-status" class="state-detail" hidden></p>
+
+          <button id="rescan-btn" class="link-btn" type="button">Rescan orders</button>
+        </div>
+
       </section>
 
-      <section class="preferences">
-        <div>
-          <p class="preferences__label">Preferred shoe size</p>
-          <p class="preferences__hint">Saved locally in the extension. Shoe items with another parsed size get flagged.</p>
-        </div>
-        <form id="size-form" class="preferences__form">
-          <input
-            id="shoe-size-input"
-            class="preferences__input"
-            type="text"
-            inputmode="text"
-            autocomplete="off"
-            placeholder="9"
-            aria-label="Preferred shoe size"
-          >
-          <button class="preferences__button" type="submit">Save</button>
-        </form>
-      </section>
-
-      <section class="cart-panel">
-        <div class="cart-panel__header">
-          <p class="profile-panel__eyebrow">Live cart scan</p>
-          <h2 class="cart-panel__title">Current Amazon cart</h2>
+      <!-- Cart section — only shown on cart pages -->
+      <section id="cart-section" class="section section--cart" hidden>
+        <div class="cart-header">
+          <h2 class="cart-header__title">Cart</h2>
+          <span id="eco-grade-badge" class="eco-grade hidden"></span>
         </div>
 
-        <section id="status" class="status status--loading">
-          Reading the current tab…
-        </section>
+        <p id="cart-status" class="state-detail"></p>
 
-        <section id="summary" class="summary" hidden>
-          <div>
-            <p class="summary__label">Subtotal</p>
-            <p id="subtotal" class="summary__value">-</p>
-          </div>
-          <div>
-            <p class="summary__label">Items</p>
-            <p id="item-count" class="summary__value">0</p>
-          </div>
-          <div>
-            <p class="summary__label">Warnings</p>
-            <p id="warning-count" class="summary__value">0</p>
-          </div>
-        </section>
+        <div id="eco-cart-warnings" class="eco-warnings" hidden>
+          <ul id="eco-warnings-list" class="eco-warnings__list"></ul>
+          <p id="eco-tip" class="eco-tip"></p>
+        </div>
 
-        <ul id="cart-items" class="items" hidden></ul>
-
-        <footer id="meta" class="meta" hidden></footer>
+        <ul id="cart-items" class="cart-items" hidden></ul>
       </section>
+
     </main>
 
+    <script src="eco-engine.js"></script>
     <script src="order-profile.js"></script>
+    <script src="return-risk-engine.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

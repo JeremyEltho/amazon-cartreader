@@ -1,5 +1,8 @@
 (function registerOrdersScraper() {
-  if (typeof window.__amazonOrdersScrapeCurrentPage === "function") {
+  if (
+    typeof window.__amazonOrdersScrapeCurrentPage === "function"
+    && typeof window.__amazonOrdersGetNextPageUrl === "function"
+  ) {
     return;
   }
 
@@ -79,6 +82,14 @@
         error: error && error.message ? error.message : "Unknown scrape error.",
         records: []
       };
+    }
+  };
+
+  window.__amazonOrdersGetNextPageUrl = function amazonOrdersGetNextPageUrl() {
+    try {
+      return extractNextPageUrl();
+    } catch (_error) {
+      return null;
     }
   };
 
@@ -309,6 +320,69 @@
   function detectReturned(itemEl) {
     const text = getText(itemEl).toLowerCase();
     return /\b(returned|refunded|return processed|return complete)\b/.test(text);
+  }
+
+  function extractNextPageUrl() {
+    const selectors = [
+      "ul.a-pagination li.a-last:not(.a-disabled) a",
+      "li.a-last:not(.a-disabled) a",
+      'a[aria-label*="Go to next page"]',
+      'a[aria-label*="Next page"]',
+      "a.s-pagination-next:not(.s-pagination-disabled)"
+    ];
+
+    for (const selector of selectors) {
+      const link = document.querySelector(selector);
+      const normalized = normalizeOrderUrl(link ? link.getAttribute("href") : "");
+
+      if (normalized) {
+        return normalized;
+      }
+    }
+
+    const anchors = Array.from(document.querySelectorAll("a[href]"));
+
+    for (const anchor of anchors) {
+      const text = getText(anchor).toLowerCase();
+
+      if (!text || (!text.includes("next") && text !== ">" && text !== "›")) {
+        continue;
+      }
+
+      const normalized = normalizeOrderUrl(anchor.getAttribute("href") || "");
+
+      if (normalized) {
+        return normalized;
+      }
+    }
+
+    return null;
+  }
+
+  function normalizeOrderUrl(href) {
+    if (!href) {
+      return null;
+    }
+
+    try {
+      const url = new URL(href, window.location.origin);
+      const host = url.hostname.toLowerCase();
+      const isAmazon = host === "amazon.com" || host.endsWith(".amazon.com");
+      const looksLikeOrdersPath = (
+        url.pathname.startsWith("/your-orders")
+        || url.pathname.startsWith("/gp/your-account")
+        || url.pathname.startsWith("/gp/css/order-history")
+      );
+
+      if (!isAmazon || !looksLikeOrdersPath) {
+        return null;
+      }
+
+      url.hash = "";
+      return url.toString();
+    } catch (_error) {
+      return null;
+    }
   }
 
   function getText(node) {

@@ -1,0 +1,3 @@
+[2026-04-05] | Session started without repo task-tracking files present | Create `tasks/lessons.md` and `tasks/todo.md` before any substantial work when they are missing
+[2026-04-05] | Raw substring matching in product classification caused false shoe detections (`Slider`, `Sandalwood`) | Use normalized word-boundary or phrase-based matching for catalog heuristics, and verify against real false-positive examples before shipping
+[2026-04-05] | Duplicate-detection scoring initially missed matches because profile and cart engines used different signature normalization | Keep signature-generation logic aligned across historical-profile and cart-analysis layers, and validate with a non-consumable duplicate regression check

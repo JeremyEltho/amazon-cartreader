@@ -9,6 +9,7 @@ const HOST = process.env.HOST || "127.0.0.1";
 const ORDER_HISTORY_PATH = "/api/imported-orders";
 const ORDER_PROFILE_PATH = "/api/order-preference-profile";
 const AI_PREFERENCE_PATH = "/api/ai-preference-profile";
+const RETURN_RISK_PATH = "/api/return-risk-reasoning";
 const HEALTH_PATH = "/api/health";
 const ORDER_HISTORY_FILE = process.env.ORDER_HISTORY_FILE || path.join(__dirname, "imported-orders.json");
 const ORDER_HISTORY_EXAMPLE_FILE = path.join(__dirname, "imported-orders.example.json");
@@ -16,7 +17,7 @@ const SQLITE_DATABASE_FILE = process.env.SQLITE_DATABASE_FILE || path.join(__dir
 const USE_SAMPLE_DATA = process.env.USE_SAMPLE_DATA === "true";
 const SAMPLE_ORDERS = buildSampleOrders();
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
-const GEMINI_MODEL = "gemini-2.5-flash-lite";
+const GEMINI_MODEL = "gemini-2.0-flash-lite";
 const GEMINI_MAX_ORDERS = 500;
 const LATEST_PROFILE_KEY = "latest";
 
@@ -229,6 +230,50 @@ const server = http.createServer((request, response) => {
     return;
   }
 
+  if (url.pathname === RETURN_RISK_PATH) {
+    if (!GEMINI_API_KEY) {
+      sendJson(response, 503, {
+        error: "GEMINI_API_KEY is not set. Start the server with GEMINI_API_KEY=your-key npm start."
+      });
+      return;
+    }
+
+    if (request.method !== "POST") {
+      sendJson(response, 405, { error: "Method not allowed." });
+      return;
+    }
+
+    readJsonBody(request)
+      .then((payload) => {
+        let reasoningInput;
+
+        try {
+          reasoningInput = normalizeReturnRiskInput(payload);
+        } catch (error) {
+          sendJson(response, 400, { error: `Invalid request body: ${error.message}` });
+          return;
+        }
+
+        return callGeminiReturnRisk(reasoningInput)
+          .then((reasoning) => {
+            sendJson(response, 200, {
+              reasoning,
+              model: GEMINI_MODEL,
+              generatedAt: new Date().toISOString()
+            });
+          })
+          .catch((error) => {
+            sendJson(response, 502, {
+              error: `Gemini return-risk reasoning failed: ${error.message}`
+            });
+          });
+      })
+      .catch((error) => {
+        sendJson(response, 400, { error: `Invalid request body: ${error.message}` });
+      });
+    return;
+  }
+
   if (request.method === "GET" && url.pathname === "/") {
     sendJson(response, 200, {
       message: "Amazon Cart Reader local backend",
@@ -236,7 +281,8 @@ const server = http.createServer((request, response) => {
         health: HEALTH_PATH,
         importedOrders: ORDER_HISTORY_PATH,
         orderPreferenceProfile: ORDER_PROFILE_PATH,
-        aiPreferenceProfile: AI_PREFERENCE_PATH
+        aiPreferenceProfile: AI_PREFERENCE_PATH,
+        returnRiskReasoning: RETURN_RISK_PATH
       },
       dataSource: source.mode,
       orderHistoryFile: ORDER_HISTORY_FILE,
@@ -259,6 +305,7 @@ server.listen(PORT, HOST, () => {
     `Health: http://${HOST}:${PORT}${HEALTH_PATH}\n` +
     `Orders: http://${HOST}:${PORT}${ORDER_HISTORY_PATH}\n` +
     `Profiles: http://${HOST}:${PORT}${ORDER_PROFILE_PATH}\n` +
+    `Return-risk reasoning: http://${HOST}:${PORT}${RETURN_RISK_PATH}\n` +
     `Order history file: ${ORDER_HISTORY_FILE}\n` +
     `SQLite database: ${SQLITE_DATABASE_FILE}\n`
   );
@@ -691,9 +738,45 @@ function callGeminiFlash(orders) {
     JSON.stringify(condensed)
   ].join("\n");
 
+  return requestGeminiJson(prompt).then((preferences) => normalizeAiPreferences(preferences));
+}
+
+function callGeminiReturnRisk(inputPayload) {
+  const prompt = [
+    "You are an assistant that evaluates whether an ecommerce cart item is likely to be returned and whether it may have been added accidentally.",
+    "You are not extracting raw data from webpages. All inputs are already structured.",
+    "Your job is to reason from the user's historical purchase preferences, the current item, and the deterministic risk signals.",
+    "Reasoning rules:",
+    "1. Strong size mismatch for apparel or shoes increases return likelihood a lot",
+    "2. Duplicate purchase of a recent non consumable may indicate accidental order",
+    "3. Repeat purchases of consumables should usually not be treated as accidental",
+    "4. Unfamiliar brand or unusual color can modestly increase return likelihood",
+    "5. Use deterministic scores as anchors, not as absolute truth",
+    "6. Prefer conservative, practical judgments over dramatic claims",
+    "7. The recommendation should reduce waste and help the user make a better purchasing decision before shipment",
+    "Input JSON:",
+    JSON.stringify(inputPayload),
+    "Return only valid JSON in this exact schema:",
+    JSON.stringify({
+      return_probability: 0,
+      accidental_order_probability: 0,
+      primary_reason: "size_mismatch|duplicate_order|unfamiliar_brand|unusual_variant|price_outlier|quality_risk|none",
+      explanation: "",
+      recommended_action: "keep|review_size|compare_with_past_purchase|confirm_order|remove_duplicate|switch_variant",
+      sustainability_message: ""
+    })
+  ].join("\n");
+
+  return requestGeminiJson(prompt).then((decision) => normalizeReturnRiskReasoning(decision));
+}
+
+function requestGeminiJson(prompt) {
   const body = JSON.stringify({
     contents: [{ parts: [{ text: prompt }] }],
-    generationConfig: { responseMimeType: "application/json" }
+    generationConfig: {
+      responseMimeType: "application/json",
+      temperature: 0.2
+    }
   });
 
   return new Promise((resolve, reject) => {
@@ -734,8 +817,7 @@ function callGeminiFlash(orders) {
             return;
           }
 
-          const preferences = extractFirstJson(text);
-          resolve(normalizeAiPreferences(preferences));
+          resolve(extractFirstJson(text));
         } catch (error) {
           reject(new Error(`Gemini response parse error: ${error.message}`));
         }
@@ -790,6 +872,61 @@ function normalizeAiPreferences(raw) {
     topCategories: normalizeList(raw.topCategories),
     topBrands: normalizeList(raw.topBrands)
   };
+}
+
+function normalizeReturnRiskInput(payload) {
+  if (!payload || typeof payload !== "object") {
+    throw new Error("Expected a JSON object payload.");
+  }
+
+  return {
+    user_profile: payload.user_profile && typeof payload.user_profile === "object" ? payload.user_profile : {},
+    cart_item: payload.cart_item && typeof payload.cart_item === "object" ? payload.cart_item : {},
+    deterministic_scores: payload.deterministic_scores && typeof payload.deterministic_scores === "object"
+      ? payload.deterministic_scores
+      : { returnRiskScore: 0, accidentalOrderScore: 0, signals: [] },
+    optional_review_summary: sanitizeText(payload.optional_review_summary || "")
+  };
+}
+
+function normalizeReturnRiskReasoning(raw) {
+  const reason = sanitizeText(raw && raw.primary_reason).toLowerCase();
+  const action = sanitizeText(raw && raw.recommended_action).toLowerCase();
+  const validReasons = new Set([
+    "size_mismatch",
+    "duplicate_order",
+    "unfamiliar_brand",
+    "unusual_variant",
+    "price_outlier",
+    "quality_risk",
+    "none"
+  ]);
+  const validActions = new Set([
+    "keep",
+    "review_size",
+    "compare_with_past_purchase",
+    "confirm_order",
+    "remove_duplicate",
+    "switch_variant"
+  ]);
+
+  return {
+    return_probability: clamp01(raw && raw.return_probability),
+    accidental_order_probability: clamp01(raw && raw.accidental_order_probability),
+    primary_reason: validReasons.has(reason) ? reason : "none",
+    explanation: sanitizeText(raw && raw.explanation),
+    recommended_action: validActions.has(action) ? action : "keep",
+    sustainability_message: sanitizeText(raw && raw.sustainability_message)
+  };
+}
+
+function clamp01(value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) {
+    return 0;
+  }
+
+  return Math.min(1, Math.max(0, numeric));
 }
 
 function sanitizeText(value) {
