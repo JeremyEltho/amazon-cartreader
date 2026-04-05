@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "EcoCart",
+  "name": "IntentCart",
   "version": "2.0.1",
   "description": "See the environmental impact of your Amazon purchases and get AI-powered sustainability recommendations.",
   "permissions": [
@@ -50,8 +50,18 @@
   "background": {
     "service_worker": "background.js"
   },
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
   "action": {
-    "default_title": "EcoCart",
-    "default_popup": "popup.html"
+    "default_title": "IntentCart",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
   }
 }

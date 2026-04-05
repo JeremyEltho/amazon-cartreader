@@ -39,6 +39,13 @@
   let analysisToken = 0;
   let lastAnalysisKey = "";
 
+  const LOGO_URL = (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.getURL)
+    ? chrome.runtime.getURL("logo.svg")
+    : "";
+  const LOGO_HTML = LOGO_URL
+    ? `<img src="${LOGO_URL}" alt="IntentCart" class="ecocart-product-widget__logo">`
+    : `<span class="ecocart-product-widget__brand">IntentCart</span>`;
+
   bootstrap().catch(() => {
     removeWidget();
   });
@@ -610,7 +617,7 @@
     root.className = "ecocart-product-widget ecocart-product-widget--loading";
     root.innerHTML = `
       <div class="ecocart-product-widget__header">
-        <span class="ecocart-product-widget__brand">EcoCart</span>
+        ${LOGO_HTML}
         <span class="ecocart-product-widget__status">Analyzing…</span>
       </div>
       <p class="ecocart-product-widget__copy">Checking fit, duplicates, and return risk for this product.</p>
@@ -626,7 +633,7 @@
     root.className = "ecocart-product-widget ecocart-product-widget--setup";
     root.innerHTML = `
       <div class="ecocart-product-widget__header">
-        <span class="ecocart-product-widget__brand">EcoCart</span>
+        ${LOGO_HTML}
         <span class="ecocart-product-widget__status">Profile needed</span>
       </div>
       <p class="ecocart-product-widget__copy">Build your EcoCart profile in the extension popup to unlock size, duplicate, and fit warnings on product pages.</p>
@@ -642,7 +649,7 @@
     root.className = "ecocart-product-widget ecocart-product-widget--muted";
     root.innerHTML = `
       <div class="ecocart-product-widget__header">
-        <span class="ecocart-product-widget__brand">EcoCart</span>
+        ${LOGO_HTML}
         <span class="ecocart-product-widget__status">Unavailable</span>
       </div>
       <p class="ecocart-product-widget__copy">${escapeHtml(message)}</p>
@@ -658,10 +665,10 @@
     root.className = "ecocart-product-widget ecocart-product-widget--error";
     root.innerHTML = `
       <div class="ecocart-product-widget__header">
-        <span class="ecocart-product-widget__brand">EcoCart</span>
-        <span class="ecocart-product-widget__status">Gemini unavailable</span>
+        ${LOGO_HTML}
+        <span class="ecocart-product-widget__pill ecocart-product-widget__pill--error">⚠ Analysis failed</span>
       </div>
-      <p class="ecocart-product-widget__copy">${escapeHtml(message)}</p>
+      <p class="ecocart-product-widget__error-body">${escapeHtml(message)}</p>
     `;
   }
 
@@ -694,7 +701,7 @@
     root.className = `ecocart-product-widget ecocart-product-widget--${riskTone}`;
     root.innerHTML = `
       <div class="ecocart-product-widget__header">
-        <span class="ecocart-product-widget__brand">🌿 EcoCart</span>
+        ${LOGO_HTML}
         <span class="ecocart-product-widget__pill ecocart-product-widget__pill--${riskTone}">${riskIcon(riskTone)} ${riskLabel(finalRisk.return_probability)} return risk</span>
       </div>
       ${bodyLine ? `<p class="ecocart-product-widget__body">${escapeHtml(bodyLine)}</p>` : ""}
@@ -743,35 +750,50 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
+      /* ── EcoCart product widget — sustainability palette ── */
       #${ROOT_ID} {
         box-sizing: border-box;
         width: 100%;
         margin: 10px 0 0;
-        border-radius: 10px;
-        border: 1.5px solid #d1fae5;
-        background: #f0fdf4;
-        padding: 10px 12px;
-        font-family: "Amazon Ember", Arial, sans-serif;
+        border-radius: 12px;
+        border: 1.5px solid #a7f3d0;
+        background: #ffffff;
+        padding: 11px 13px;
+        font-family: -apple-system, BlinkMacSystemFont, "Amazon Ember", Arial, sans-serif;
         font-size: 13px;
-        color: #111827;
+        color: #1a2e1a;
+        box-shadow: 0 1px 4px rgba(27,67,50,0.07);
+      }
+
+      /* risk-level tints — low stays white/green, moderate goes warm, high goes red */
+      #${ROOT_ID}.ecocart-product-widget--low {
+        border-color: #a7f3d0;
+        background: #f0fdf4;
+      }
+
+      #${ROOT_ID}.ecocart-product-widget--moderate {
+        border-color: #fde68a;
+        background: #fffdf0;
       }
 
       #${ROOT_ID}.ecocart-product-widget--high {
         border-color: #fca5a5;
-        background: #fff5f5;
+        background: #fff8f8;
       }
 
-      #${ROOT_ID}.ecocart-product-widget--moderate {
-        border-color: #fcd34d;
-        background: #fffbeb;
+      #${ROOT_ID}.ecocart-product-widget--error {
+        border-color: #f87171;
+        background: #fff1f1;
       }
 
-      #${ROOT_ID}.ecocart-product-widget--error,
-      #${ROOT_ID}.ecocart-product-widget--muted {
-        border-color: #e5e7eb;
-        background: #f9fafb;
+      #${ROOT_ID}.ecocart-product-widget--muted,
+      #${ROOT_ID}.ecocart-product-widget--setup,
+      #${ROOT_ID}.ecocart-product-widget--loading {
+        border-color: #d4e8d4;
+        background: #f8faf8;
       }
 
+      /* header row */
       #${ROOT_ID} .ecocart-product-widget__header {
         display: flex;
         align-items: center;
@@ -779,11 +801,17 @@
         gap: 8px;
       }
 
+      #${ROOT_ID} .ecocart-product-widget__logo {
+        display: block;
+        height: 22px;
+        width: auto;
+      }
+
       #${ROOT_ID} .ecocart-product-widget__brand {
         font-size: 12px;
         font-weight: 700;
-        color: #059669;
-        letter-spacing: 0.01em;
+        color: #1b4332;
+        letter-spacing: 0.02em;
       }
 
       #${ROOT_ID} .ecocart-product-widget__status {
@@ -791,16 +819,17 @@
         color: #6b7280;
       }
 
+      /* risk badge pill */
       #${ROOT_ID} .ecocart-product-widget__pill {
-        border-radius: 6px;
-        padding: 2px 8px;
+        border-radius: 99px;
+        padding: 2px 9px;
         font-size: 11px;
         font-weight: 700;
-        background: #e5e7eb;
-        color: #374151;
         white-space: nowrap;
-        letter-spacing: 0.02em;
+        letter-spacing: 0.03em;
         text-transform: uppercase;
+        background: #e8f5e9;
+        color: #1b4332;
       }
 
       #${ROOT_ID} .ecocart-product-widget__pill--low {
@@ -810,7 +839,7 @@
 
       #${ROOT_ID} .ecocart-product-widget__pill--moderate {
         background: #fef3c7;
-        color: #92400e;
+        color: #78350f;
       }
 
       #${ROOT_ID} .ecocart-product-widget__pill--high {
@@ -818,39 +847,60 @@
         color: #991b1b;
       }
 
-      #${ROOT_ID} .ecocart-product-widget__body {
-        margin: 7px 0 0;
-        font-size: 12px;
-        line-height: 1.5;
-        color: #1f2937;
+      #${ROOT_ID} .ecocart-product-widget__pill--error {
+        background: #fee2e2;
+        color: #991b1b;
       }
 
+      /* body copy */
+      #${ROOT_ID} .ecocart-product-widget__body {
+        margin: 8px 0 0;
+        font-size: 12px;
+        line-height: 1.55;
+        color: #1a2e1a;
+      }
+
+      #${ROOT_ID} .ecocart-product-widget__copy {
+        margin: 8px 0 0;
+        font-size: 12px;
+        line-height: 1.5;
+        color: #4b5563;
+      }
+
+      /* fit guidance — earthy amber */
       #${ROOT_ID} .ecocart-product-widget__fit {
         margin: 5px 0 0;
         font-size: 12px;
         line-height: 1.4;
-        color: #92400e;
+        color: #78350f;
       }
 
+      /* actionable suggestion — forest green, slightly bold */
       #${ROOT_ID} .ecocart-product-widget__suggestion {
-        margin: 6px 0 0;
-        font-size: 12px;
-        font-weight: 600;
-        color: #1d4ed8;
-        line-height: 1.4;
-      }
-
-      #${ROOT_ID} .ecocart-product-widget__note {
-        margin: 5px 0 0;
-        font-size: 11px;
-        color: #6b7280;
-        line-height: 1.4;
-      }
-
-      #${ROOT_ID} .ecocart-product-widget__copy {
         margin: 7px 0 0;
         font-size: 12px;
-        color: #6b7280;
+        font-weight: 600;
+        color: #1b4332;
+        line-height: 1.4;
+        padding-left: 10px;
+        border-left: 2px solid #6ee7b7;
+      }
+
+      /* error message */
+      #${ROOT_ID} .ecocart-product-widget__error-body {
+        margin: 7px 0 0;
+        font-size: 12px;
+        line-height: 1.5;
+        color: #b91c1c;
+      }
+
+      /* sustainability note — muted green */
+      #${ROOT_ID} .ecocart-product-widget__note {
+        margin: 6px 0 0;
+        padding-top: 6px;
+        border-top: 1px solid #d1fae5;
+        font-size: 11px;
+        color: #065f46;
         line-height: 1.4;
       }
     `;
