@@ -1,7 +1,19 @@
 (function registerParser() {
-  const DEFAULT_PREFERRED_SHOE_SIZE = "9";
   const ALERT_STYLE_ID = "__amazon-cart-reader-style";
   const ALERT_ROOT_ID = "__amazon-cart-reader-alert";
+  const CART_ALERT_ENGINE_VERSION = "2026-04-05-cart-alert-v4";
+  const AUTO_WARNING_SETTLE_MS = 900;
+  const CART_MUTATION_SELECTOR = [
+    "#sc-active-cart",
+    "#sc-active-cart-form",
+    "#sc-cart-form",
+    '[data-name="Active Items"]',
+    '[data-name="Active items"]',
+    "#sc-buy-box",
+    "#subtotals-marketplace-table",
+    "#sc-subtotal-amount-activecart",
+    "#sc-subtotal-amount-buybox"
+  ].join(", ");
 
   if (typeof window.__amazonCartReaderParse !== "function") {
     window.__amazonCartReaderParse = function amazonCartReaderParse() {
@@ -39,7 +51,9 @@
 
   if (!window.__amazonCartReaderAutoWarningBootstrapped) {
     window.__amazonCartReaderAutoWarningBootstrapped = true;
-    bootstrapAutoWarning();
+    bootstrapAutoWarning().catch(() => {
+      removeAlert();
+    });
   }
 
   function isAmazonCartPage(locationLike) {
@@ -50,17 +64,37 @@
   }
 
   function collectItemContainers() {
-    const selectorGroups = [
-      'div.sc-list-item[data-asin]',
+    const activeSelectorGroups = [
       'div[data-name="Active Items"] div.sc-list-item',
-      '#sc-active-cart .sc-list-item'
+      'div[data-name="Active items"] div.sc-list-item',
+      '#sc-active-cart .sc-list-item',
+      '#sc-active-cart div.sc-list-item[data-asin]'
     ];
+    const fallbackSelectorGroups = [
+      'div.sc-list-item[data-asin]'
+    ];
+    const activeContainers = collectContainersBySelectors(activeSelectorGroups);
+
+    if (activeContainers.length) {
+      return activeContainers;
+    }
+
+    return collectContainersBySelectors(fallbackSelectorGroups);
+  }
+
+  function collectContainersBySelectors(selectorGroups) {
     const uniqueContainers = new Map();
 
     for (const selector of selectorGroups) {
       const matches = document.querySelectorAll(selector);
+
       for (const node of matches) {
         const container = node.closest("div.sc-list-item") || node;
+
+        if (!container || isSavedForLaterContainer(container)) {
+          continue;
+        }
+
         const key = container.getAttribute("data-asin")
           || container.id
           || getText(container.querySelector(".sc-product-title"))
@@ -73,6 +107,36 @@
     }
 
     return Array.from(uniqueContainers.values());
+  }
+
+  function isSavedForLaterContainer(container) {
+    if (!container) {
+      return false;
+    }
+
+    const activeRoot = container.closest('#sc-active-cart, [data-name="Active Items"], [data-name="Active items"]');
+    if (activeRoot) {
+      return false;
+    }
+
+    const savedRoot = container.closest(
+      '#sc-saved-cart, [id*="sc-saved"], [id*="saved-for-later"], [data-name="Saved For Later"], [data-name="Saved for later"], [aria-label*="Saved for later" i]'
+    );
+    if (savedRoot) {
+      return true;
+    }
+
+    const sectionNode = container.closest("[data-name], section, div[id]");
+    const sectionHint = normalizeSearchText([
+      container.getAttribute("data-name") || "",
+      container.id || "",
+      container.className || "",
+      sectionNode && sectionNode.getAttribute ? sectionNode.getAttribute("data-name") || "" : "",
+      sectionNode && sectionNode.id ? sectionNode.id : "",
+      sectionNode && sectionNode.className ? sectionNode.className : ""
+    ].join(" "));
+
+    return /\bsaved for later\b/.test(sectionHint);
   }
 
   function extractCartItem(container) {
@@ -101,10 +165,10 @@
       'input[name*="quantityBox"]'
     ]);
     const variationText = extractVariationText(container);
-    const sizeText = extractSizeText(variationText);
     const titleText = productLink
       ? getText(productLink)
       : getText(titleNode);
+    const sizeText = extractSizeText(variationText, titleText);
     const isShoe = detectShoeItem(container, titleText, variationText);
 
     const priceText = getText(priceNode);
@@ -117,12 +181,14 @@
     }
 
     return {
+      asin: container.getAttribute("data-asin") || "",
       title: titleText || "Untitled cart item",
       priceText: priceText || "",
       quantityText: quantityText || "",
       productUrl: productUrl || "",
       variationText: variationText || "",
       sizeText: sizeText || "",
+      rawVisibleText: getText(container),
       isShoe
     };
   }
@@ -193,17 +259,60 @@
     return uniqueTexts.join(" | ");
   }
 
-  function extractSizeText(variationText) {
-    if (!variationText) {
+  function extractSizeText(variationText, titleText) {
+    const combined = `${variationText || ""} ${titleText || ""}`.trim();
+    if (!combined) {
       return "";
     }
 
-    const sizeMatch = variationText.match(/\b(?:shoe\s*)?size\s*:\s*([^|]+)/i);
-    if (!sizeMatch || !sizeMatch[1]) {
-      return "";
+    const sizeMatch = combined.match(/\b(?:shoe\s*)?size\s*:\s*([^|,]+)/i);
+    if (sizeMatch && sizeMatch[1]) {
+      return normalizeDetectedSizeText(sizeMatch[1]);
     }
 
-    return sizeMatch[1].replace(/\s+/g, " ").trim();
+    const namedMatch = combined.match(/\b(xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|xxs|xs|xl|xxl|xxxl)\b/i);
+    if (namedMatch && namedMatch[1]) {
+      return normalizeDetectedSizeText(namedMatch[1]);
+    }
+
+    const inseamMatch = combined.match(/\b(\d{2}\s*x\s*\d{2})\b/i);
+    if (inseamMatch && inseamMatch[1]) {
+      return normalizeDetectedSizeText(inseamMatch[1]);
+    }
+
+    if (/\b(us|shoe|shoes|sneaker|sneakers|boots?)\b/i.test(combined)) {
+      const numericMatch = combined.match(/(?:^|[\s,(])(\d{1,2}(?:\.\d)?)(?=(?:[\s,)]|$))/);
+      if (numericMatch && numericMatch[1]) {
+        return normalizeDetectedSizeText(numericMatch[1]);
+      }
+    }
+
+    return "";
+  }
+
+  function normalizeDetectedSizeText(value) {
+    const normalized = String(value || "").trim().toLowerCase();
+
+    switch (normalized) {
+      case "xxs":
+        return "XX-Small";
+      case "xs":
+        return "X-Small";
+      case "s":
+        return "Small";
+      case "m":
+        return "Medium";
+      case "l":
+        return "Large";
+      case "xl":
+        return "X-Large";
+      case "xxl":
+        return "XX-Large";
+      case "xxxl":
+        return "XXX-Large";
+      default:
+        return String(value || "").replace(/\s+/g, " ").trim();
+    }
   }
 
   function detectShoeItem(container, titleText, variationText) {
@@ -287,8 +396,11 @@
       return;
     }
 
+    if (!window.ReturnRiskEngine || typeof window.ReturnRiskEngine.analyzeCartItems !== "function") {
+      return;
+    }
+
     ensureAlertStyles();
-    await ensurePreferredSizeExists();
     scheduleAutoWarningRefresh();
     setupMutationObserver();
     setupStorageListener();
@@ -299,14 +411,17 @@
       return;
     }
 
-    const observer = new MutationObserver(() => {
+    const observer = new MutationObserver((mutations) => {
+      if (!containsRelevantCartMutation(mutations)) {
+        return;
+      }
+
       scheduleAutoWarningRefresh();
     });
 
     observer.observe(document.body, {
       childList: true,
-      subtree: true,
-      characterData: true
+      subtree: true
     });
 
     window.__amazonCartReaderMutationObserver = observer;
@@ -318,7 +433,10 @@
     }
 
     const listener = (changes, areaName) => {
-      if (areaName === "local" && changes.preferredShoeSize) {
+      if (
+        areaName === "local"
+        && (changes.preferredShoeSize || changes.manualPreferences || changes.orderPreferenceProfile || changes.geminiApiKey)
+      ) {
         scheduleAutoWarningRefresh();
       }
     };
@@ -328,91 +446,207 @@
   }
 
   function scheduleAutoWarningRefresh() {
-    clearTimeout(window.__amazonCartReaderRefreshTimer);
-    window.__amazonCartReaderRefreshTimer = window.setTimeout(() => {
+    const runtime = getAutoWarningRuntime();
+    runtime.lastMutationAt = Date.now();
+    clearTimeout(runtime.refreshTimer);
+    runtime.refreshTimer = window.setTimeout(() => {
+      const elapsed = Date.now() - runtime.lastMutationAt;
+
+      if (elapsed < AUTO_WARNING_SETTLE_MS) {
+        scheduleAutoWarningRefresh();
+        return;
+      }
+
       runAutoWarningCheck().catch(() => {
         removeAlert();
       });
-    }, 250);
+    }, AUTO_WARNING_SETTLE_MS);
   }
 
   async function runAutoWarningCheck() {
+    const runtime = getAutoWarningRuntime();
     const parseResult = window.__amazonCartReaderParse();
 
     if (!parseResult.success || !parseResult.data) {
+      runtime.lastAnalysisKey = "";
       removeAlert();
       return;
     }
 
-    const preferredSize = await getPreferredShoeSize();
-    const warningItems = parseResult.data.items
-      .map((item) => evaluateItem(item, preferredSize))
-      .filter((item) => item.warningText);
-    const signature = createWarningSignature(preferredSize, warningItems);
-    const alertState = getAlertState();
-
-    if (!warningItems.length) {
-      alertState.dismissedSignature = "";
-      alertState.currentSignature = "";
+    if (!window.ReturnRiskEngine || typeof window.ReturnRiskEngine.analyzeCartItems !== "function") {
+      runtime.lastAnalysisKey = "";
       removeAlert();
       return;
     }
 
-    alertState.currentSignature = signature;
+    const profileForAnalysis = await getProfileForAnalysis();
+    const analysisKey = createAnalysisKey(parseResult.data.items, profileForAnalysis);
 
-    if (alertState.dismissedSignature === signature) {
+    if (!analysisKey) {
+      runtime.lastAnalysisKey = "";
       removeAlert();
       return;
     }
 
-    let ecoScore = null;
+    if (runtime.inFlightAnalysisKey === analysisKey) {
+      return;
+    }
 
-    if (window.EcoEngine) {
-      try {
-        const stored = await chrome.storage.local.get("ecoStats");
-        const ecoStats = stored.ecoStats || null;
-        ecoScore = window.EcoEngine.scoreCart(parseResult.data.items, ecoStats);
-      } catch (_e) {
-        // eco score unavailable — show shoe warning only
+    if (runtime.lastAnalysisKey === analysisKey) {
+      return;
+    }
+
+    if (runtime.inFlightAnalysisKey) {
+      runtime.pendingRefresh = true;
+      return;
+    }
+
+    const runId = ++runtime.runId;
+    runtime.pendingRefresh = false;
+    runtime.inFlightAnalysisKey = analysisKey;
+    try {
+      const analyses = await window.ReturnRiskEngine.analyzeCartItems(parseResult.data.items, profileForAnalysis, {});
+
+      if (runId !== runtime.runId) {
+        return;
+      }
+
+      runtime.lastAnalysisKey = analysisKey;
+      const warningItems = parseResult.data.items
+        .map((item, index) => evaluateGeminiSizeAlert(item, analyses[index]))
+        .filter((item) => item.warningText);
+      const signature = createWarningSignature(profileForAnalysis, warningItems);
+      const alertState = getAlertState();
+
+      if (!warningItems.length) {
+        alertState.currentSignature = "";
+        removeAlert();
+        return;
+      }
+
+      if (alertState.dismissedSignature === signature) {
+        alertState.currentSignature = signature;
+        removeAlert();
+        return;
+      }
+
+      if (alertState.currentSignature === signature && document.getElementById(ALERT_ROOT_ID)) {
+        return;
+      }
+
+      alertState.currentSignature = signature;
+      renderAlert(warningItems, signature);
+    } finally {
+      runtime.inFlightAnalysisKey = "";
+
+      if (runtime.pendingRefresh) {
+        runtime.pendingRefresh = false;
+        scheduleAutoWarningRefresh();
+      }
+    }
+  }
+
+  async function getProfileForAnalysis() {
+    const stored = await chrome.storage.local.get(["orderPreferenceProfile", "manualPreferences", "preferredShoeSize"]);
+    const base = stored && stored.orderPreferenceProfile && typeof stored.orderPreferenceProfile === "object"
+      ? stored.orderPreferenceProfile
+      : {};
+    const manual = stored && stored.manualPreferences && typeof stored.manualPreferences === "object"
+      ? stored.manualPreferences
+      : {};
+    const manualSizes = manual && manual.preferredSizesByCategory && typeof manual.preferredSizesByCategory === "object"
+      ? manual.preferredSizesByCategory
+      : {};
+    const merged = {
+      ...base,
+      topSizesByCategory: { ...(base.topSizesByCategory || {}) },
+      topColors: Array.isArray(base.topColors) ? [...base.topColors] : [],
+      topBrands: Array.isArray(base.topBrands) ? [...base.topBrands] : []
+    };
+    const normalizedShoeSize = normalizePreferredSize(manualSizes.shoes || stored.preferredShoeSize);
+
+    if (normalizedShoeSize) {
+      merged.topSizesByCategory.shoes = [{ value: normalizedShoeSize, count: 999 }];
+    }
+
+    for (const category of ["shirts", "pants", "outerwear"]) {
+      const normalized = normalizePreferredSize(manualSizes[category]);
+      if (normalized) {
+        merged.topSizesByCategory[category] = [{ value: normalized, count: 999 }];
       }
     }
 
-    renderAlert(preferredSize, warningItems, signature, ecoScore);
-  }
-
-  async function ensurePreferredSizeExists() {
-    const preferredSize = await getPreferredShoeSize();
-    return preferredSize || DEFAULT_PREFERRED_SHOE_SIZE;
-  }
-
-  async function getPreferredShoeSize() {
-    const stored = await chrome.storage.local.get("preferredShoeSize");
-    const normalizedSize = normalizePreferredSize(stored.preferredShoeSize);
-
-    if (normalizedSize) {
-      return normalizedSize;
+    if (Array.isArray(manual.topColors) && manual.topColors.length) {
+      merged.topColors = mergeManualTopEntries(manual.topColors, merged.topColors);
     }
 
-    await chrome.storage.local.set({ preferredShoeSize: DEFAULT_PREFERRED_SHOE_SIZE });
-    return DEFAULT_PREFERRED_SHOE_SIZE;
+    if (Array.isArray(manual.topBrands) && manual.topBrands.length) {
+      merged.topBrands = mergeManualTopEntries(manual.topBrands, merged.topBrands);
+    }
+
+    return merged;
   }
 
-  function evaluateItem(item, preferredSize) {
-    const normalizedPreferredSize = normalizePreferredSize(preferredSize);
-    const normalizedItemSize = normalizePreferredSize(item.sizeText);
-    const isMismatch = Boolean(
-      item.isShoe
-        && normalizedPreferredSize
-        && normalizedItemSize
-        && normalizedPreferredSize !== normalizedItemSize
+  function evaluateGeminiSizeAlert(item, analysis) {
+    const finalRisk = analysis && analysis.final ? analysis.final : null;
+    const summaryText = finalRisk && typeof finalRisk.summaryText === "string"
+      ? finalRisk.summaryText.trim()
+      : "";
+    const explanation = finalRisk && typeof finalRisk.explanation === "string"
+      ? finalRisk.explanation.trim()
+      : "";
+    const detailText = summaryText || explanation;
+    const isSizeMismatch = Boolean(
+      finalRisk
+      && (
+        finalRisk.primary_reason === "size_mismatch"
+        || finalRisk.recommended_action === "review_size"
+        || /\bsize mismatch\b/i.test(detailText)
+        || (/\busual size\b/i.test(detailText) && /\bselected size\b/i.test(detailText))
+      )
     );
+    const mismatchCategory = inferItemSizeCategory(item);
+    const warningText = isSizeMismatch
+      ? (detailText || buildDefaultWarningText(item, mismatchCategory))
+      : "";
 
     return {
       ...item,
-      warningText: isMismatch
-        ? `Warning: this shoe is size ${item.sizeText}, not your saved size ${normalizedPreferredSize}.`
-        : ""
+      mismatchCategory,
+      warningText
     };
+  }
+
+  function buildDefaultWarningText(item, sizeCategory) {
+    const categoryLabel = sizeCategory === "shoes"
+      ? "shoe"
+      : sizeCategory === "shirts"
+        ? "shirt"
+        : sizeCategory || "item";
+
+    return `Review size for this ${categoryLabel} before checkout to reduce return risk.`;
+  }
+
+  function inferItemSizeCategory(item) {
+    const combined = normalizeSearchText(`${item.title || ""} ${item.variationText || ""}`);
+
+    if (item.isShoe || /\b(shoe|shoes|sneaker|sneakers|boot|boots|sandal|sandals|footwear)\b/.test(combined)) {
+      return "shoes";
+    }
+
+    if (/\b(shirt|tee|t shirt|crewneck|hoodie|jersey|tank top|top)\b/.test(combined)) {
+      return "shirts";
+    }
+
+    if (/\b(pant|pants|jean|jeans|jogger|joggers|legging|leggings|short|shorts)\b/.test(combined)) {
+      return "pants";
+    }
+
+    if (/\b(jacket|coat|parka|outerwear|blazer|windbreaker)\b/.test(combined)) {
+      return "outerwear";
+    }
+
+    return "";
   }
 
   function normalizePreferredSize(value) {
@@ -427,11 +661,141 @@
       .toLowerCase();
   }
 
-  function createWarningSignature(preferredSize, warningItems) {
+  function mergeManualTopEntries(manualValues, existingEntries) {
+    const output = [];
+    const seen = new Set();
+
+    for (const value of manualValues) {
+      const normalized = String(value || "").trim().toLowerCase();
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      output.push({ value: normalized, count: 999 });
+    }
+
+    for (const entry of existingEntries || []) {
+      const normalized = String(entry && entry.value ? entry.value : "").trim().toLowerCase();
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      output.push({ value: normalized, count: Number(entry.count) || 1 });
+    }
+
+    return output.slice(0, 6);
+  }
+
+  function createWarningSignature(profileForAnalysis, warningItems) {
+    const sizeHints = {};
+    const topSizesByCategory = profileForAnalysis && profileForAnalysis.topSizesByCategory
+      ? profileForAnalysis.topSizesByCategory
+      : {};
+
+    for (const category of ["shoes", "shirts", "pants", "outerwear"]) {
+      if (Array.isArray(topSizesByCategory[category]) && topSizesByCategory[category].length) {
+        sizeHints[category] = String(topSizesByCategory[category][0].value || "");
+      }
+    }
+
     return JSON.stringify({
-      preferredSize: normalizePreferredSize(preferredSize),
-      warnings: warningItems.map((item) => `${item.title}|${item.sizeText}|${item.productUrl}`)
+      sizeHints,
+      warnings: warningItems.map((item) => `${item.title}|${item.sizeText}|${item.productUrl}|${item.mismatchCategory || ""}`)
     });
+  }
+
+  function createAnalysisKey(items, profileForAnalysis) {
+    const cartSignature = createCartSignature(items);
+    const profileSignature = createProfileAnalysisSignature(profileForAnalysis);
+
+    if (!cartSignature) {
+      return "";
+    }
+
+    return JSON.stringify({
+      engineVersion: CART_ALERT_ENGINE_VERSION,
+      cartSignature,
+      profileSignature
+    });
+  }
+
+  function createCartSignature(items) {
+    const list = Array.isArray(items) ? items : [];
+    const normalized = list
+      .map((item) => ({
+        title: normalizeSearchText(item && item.title),
+        variationText: normalizeSearchText(item && item.variationText),
+        sizeText: normalizeSearchText(item && item.sizeText),
+        quantityText: normalizeSearchText(item && item.quantityText),
+        productUrl: item && item.productUrl ? item.productUrl : ""
+      }))
+      .filter((item) => item.title || item.productUrl);
+
+    return normalized.length ? JSON.stringify(normalized) : "";
+  }
+
+  function createProfileAnalysisSignature(profileForAnalysis) {
+    const profile = profileForAnalysis && typeof profileForAnalysis === "object"
+      ? profileForAnalysis
+      : {};
+    const topSizesByCategory = profile.topSizesByCategory && typeof profile.topSizesByCategory === "object"
+      ? profile.topSizesByCategory
+      : {};
+    const sizeHints = {};
+
+    for (const category of ["shoes", "shirts", "pants", "outerwear"]) {
+      if (Array.isArray(topSizesByCategory[category]) && topSizesByCategory[category].length) {
+        sizeHints[category] = String(topSizesByCategory[category][0].value || "");
+      }
+    }
+
+    return JSON.stringify({
+      sizeHints,
+      topColors: summarizeProfileValues(profile.topColors),
+      topBrands: summarizeProfileValues(profile.topBrands)
+    });
+  }
+
+  function summarizeProfileValues(entries) {
+    return (Array.isArray(entries) ? entries : [])
+      .slice(0, 4)
+      .map((entry) => String(entry && entry.value ? entry.value : "").trim().toLowerCase())
+      .filter(Boolean);
+  }
+
+  function getAutoWarningRuntime() {
+    if (!window.__amazonCartReaderAutoWarningRuntime) {
+      window.__amazonCartReaderAutoWarningRuntime = {
+        refreshTimer: 0,
+        lastMutationAt: 0,
+        lastAnalysisKey: "",
+        inFlightAnalysisKey: "",
+        pendingRefresh: false,
+        runId: 0
+      };
+    }
+
+    return window.__amazonCartReaderAutoWarningRuntime;
+  }
+
+  function containsRelevantCartMutation(mutations) {
+    return Array.from(mutations || []).some((mutation) => (
+      elementTouchesCartMutationRoot(mutation.target)
+      || Array.from(mutation.addedNodes || []).some((node) => elementTouchesCartMutationRoot(node))
+      || Array.from(mutation.removedNodes || []).some((node) => elementTouchesCartMutationRoot(node))
+    ));
+  }
+
+  function elementTouchesCartMutationRoot(node) {
+    const element = node && node.nodeType === Node.ELEMENT_NODE
+      ? node
+      : node && node.parentElement
+        ? node.parentElement
+        : null;
+
+    if (!element) {
+      return false;
+    }
+
+    return element.matches(CART_MUTATION_SELECTOR)
+      || Boolean(element.closest(CART_MUTATION_SELECTOR))
+      || Boolean(typeof element.querySelector === "function" && element.querySelector(CART_MUTATION_SELECTOR));
   }
 
   function getAlertState() {
@@ -445,7 +809,7 @@
     return window.__amazonCartReaderAlertState;
   }
 
-  function renderAlert(preferredSize, warningItems, signature, ecoScore) {
+  function renderAlert(warningItems, signature) {
     ensureAlertStyles();
 
     let root = document.getElementById(ALERT_ROOT_ID);
@@ -463,18 +827,20 @@
 
     const panel = document.createElement("section");
     panel.className = "amazon-cart-reader-panel";
-    panel.setAttribute("role", "alertdialog");
-    panel.setAttribute("aria-live", "assertive");
-    panel.setAttribute("aria-label", "Shoe size warning");
+    panel.setAttribute("role", "status");
+    panel.setAttribute("aria-live", "polite");
+    panel.setAttribute("aria-label", "Size mismatch warning");
 
     const heading = document.createElement("h2");
     heading.className = "amazon-cart-reader-title";
-    heading.textContent = "Shoe size warning";
+    heading.textContent = "Review cart sizes";
     panel.appendChild(heading);
 
     const summary = document.createElement("p");
     summary.className = "amazon-cart-reader-summary";
-    summary.textContent = `${warningItems.length} shoe item${warningItems.length === 1 ? "" : "s"} in your cart do not match your saved size ${normalizePreferredSize(preferredSize)}.`;
+    const mismatchCategories = Array.from(new Set(warningItems.map((item) => item.mismatchCategory).filter(Boolean)));
+    const categoriesText = mismatchCategories.length ? ` Categories: ${mismatchCategories.join(", ")}.` : "";
+    summary.textContent = `${warningItems.length} cart item${warningItems.length === 1 ? "" : "s"} do not match your saved size preferences.${categoriesText}`;
     panel.appendChild(summary);
 
     const list = document.createElement("ul");
@@ -488,38 +854,6 @@
     }
 
     panel.appendChild(list);
-
-    if (ecoScore) {
-      const ecoSection = document.createElement("div");
-      ecoSection.className = "amazon-cart-reader-eco";
-
-      const ecoHeader = document.createElement("p");
-      ecoHeader.className = "amazon-cart-reader-eco-header";
-      ecoHeader.textContent = `🌿 Eco Cart Score: ${ecoScore.grade}`;
-      ecoSection.appendChild(ecoHeader);
-
-      if (ecoScore.warnings.length > 0) {
-        const ecoList = document.createElement("ul");
-        ecoList.className = "amazon-cart-reader-eco-list";
-
-        for (const warning of ecoScore.warnings.slice(0, 2)) {
-          const li = document.createElement("li");
-          li.textContent = warning;
-          ecoList.appendChild(li);
-        }
-
-        ecoSection.appendChild(ecoList);
-      }
-
-      if (ecoScore.tip) {
-        const tip = document.createElement("p");
-        tip.className = "amazon-cart-reader-eco-tip";
-        tip.textContent = ecoScore.tip;
-        ecoSection.appendChild(tip);
-      }
-
-      panel.appendChild(ecoSection);
-    }
 
     const actions = document.createElement("div");
     actions.className = "amazon-cart-reader-actions";
@@ -562,24 +896,25 @@
 
       #${ALERT_ROOT_ID} .amazon-cart-reader-backdrop {
         position: fixed;
-        inset: 0;
+        top: 16px;
+        right: 16px;
         z-index: 2147483647;
         display: flex;
-        align-items: center;
-        justify-content: center;
-        background: rgba(15, 23, 42, 0.28);
-        padding: 24px;
+        align-items: flex-start;
+        justify-content: flex-end;
+        pointer-events: none;
       }
 
       #${ALERT_ROOT_ID} .amazon-cart-reader-panel {
-        width: min(520px, 100%);
-        border-radius: 18px;
+        width: min(420px, calc(100vw - 32px));
+        border-radius: 16px;
         border: 1px solid rgba(138, 90, 0, 0.28);
         background: #fffaf0;
         box-shadow: 0 24px 60px rgba(15, 23, 42, 0.32);
-        padding: 20px;
+        padding: 16px;
         color: #2d1b00;
         font-family: Arial, sans-serif;
+        pointer-events: auto;
       }
 
       #${ALERT_ROOT_ID} .amazon-cart-reader-title {
@@ -589,7 +924,7 @@
       }
 
       #${ALERT_ROOT_ID} .amazon-cart-reader-summary {
-        margin: 10px 0 0;
+        margin: 8px 0 0;
         font-size: 14px;
         line-height: 1.5;
       }
@@ -625,39 +960,6 @@
       #${ALERT_ROOT_ID} .amazon-cart-reader-button--secondary {
         background: #efe2bf;
         color: #5c3b00;
-      }
-
-      #${ALERT_ROOT_ID} .amazon-cart-reader-eco {
-        margin-top: 16px;
-        padding: 10px 12px;
-        background: linear-gradient(135deg, #e8f5e9 0%, #f1f8e9 100%);
-        border: 1px solid #a5d6a7;
-        border-radius: 8px;
-      }
-
-      #${ALERT_ROOT_ID} .amazon-cart-reader-eco-header {
-        margin: 0;
-        font-size: 13px;
-        font-weight: 700;
-        color: #1b4332;
-      }
-
-      #${ALERT_ROOT_ID} .amazon-cart-reader-eco-list {
-        margin: 6px 0 0;
-        padding-left: 18px;
-      }
-
-      #${ALERT_ROOT_ID} .amazon-cart-reader-eco-list li {
-        font-size: 12px;
-        color: #374151;
-        margin-top: 4px;
-      }
-
-      #${ALERT_ROOT_ID} .amazon-cart-reader-eco-tip {
-        margin: 6px 0 0;
-        font-size: 12px;
-        color: #2d6a4f;
-        font-style: italic;
       }
     `;
 

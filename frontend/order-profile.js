@@ -451,6 +451,9 @@
     const topSizesByCategory = buildTopSizesByCategory(normalizedItems);
     const repeatPurchasePatterns = buildRepeatPurchasePatterns(normalizedItems);
     const possibleReturnSignals = buildPossibleReturnSignals(normalizedItems, topSizesByCategory, topColors);
+    const recentPurchases = buildRecentPurchases(normalizedItems);
+    const consumablePatterns = buildConsumablePatterns(normalizedItems, repeatPurchasePatterns);
+    const nonConsumablePatterns = buildNonConsumablePatterns(normalizedItems, repeatPurchasePatterns);
     const categoryPriceStats = buildCategoryPriceStats(normalizedItems);
     const categoryQuantityStats = buildCategoryQuantityStats(normalizedItems);
     const unusualOneOffPurchases = buildUnusualOneOffPurchases(normalizedItems, topBrands, topColors);
@@ -471,6 +474,9 @@
       topBrands,
       repeatPurchasePatterns,
       possibleReturnSignals,
+      recentPurchases,
+      consumablePatterns,
+      nonConsumablePatterns,
       categoryPriceStats,
       categoryQuantityStats,
       unusualOneOffPurchases,
@@ -921,6 +927,115 @@
       }))
       .sort((left, right) => right.orderCount - left.orderCount)
       .slice(0, 25);
+  }
+
+  function buildRecentPurchases(normalizedItems) {
+    return [...normalizedItems]
+      .sort((left, right) => (right.purchaseTimestamp || 0) - (left.purchaseTimestamp || 0))
+      .slice(0, 40)
+      .map((item) => ({
+        asin: item.asin || "",
+        signature: item.signature || "",
+        variantSignature: item.variantSignature || "",
+        title: item.productTitle,
+        category: item.category || "other",
+        brand: item.brand || "",
+        size: item.primarySize || "",
+        color: item.primaryColor || "",
+        flavor: item.primaryFlavor || "",
+        scent: item.primaryScent || "",
+        quantity: item.quantity,
+        isConsumable: item.isConsumable,
+        purchasedAt: item.purchaseTimestamp ? new Date(item.purchaseTimestamp).toISOString() : ""
+      }));
+  }
+
+  function buildConsumablePatterns(normalizedItems, repeatPurchasePatterns) {
+    const consumables = normalizedItems.filter((item) => item.isConsumable);
+    const categories = new Map();
+
+    for (const item of consumables) {
+      incrementValue(categories, item.category || "other", item.quantity);
+    }
+
+    return {
+      topCategories: mapToTopEntries(categories).slice(0, 5),
+      recurringPurchases: (repeatPurchasePatterns || [])
+        .filter((pattern) => pattern.isConsumable)
+        .slice(0, 8)
+        .map((pattern) => ({
+          title: pattern.title || "",
+          category: pattern.category || "other",
+          orderCount: pattern.orderCount || 0,
+          lastPurchasedAt: pattern.lastPurchasedAt || ""
+        })),
+      recentPurchases: buildRecentPurchases(consumables).slice(0, 8)
+    };
+  }
+
+  function buildNonConsumablePatterns(normalizedItems, repeatPurchasePatterns) {
+    const nonConsumables = normalizedItems.filter((item) => !item.isConsumable);
+    const categories = new Map();
+
+    for (const item of nonConsumables) {
+      incrementValue(categories, item.category || "other", item.quantity);
+    }
+
+    return {
+      topCategories: mapToTopEntries(categories).slice(0, 5),
+      recurringPurchases: (repeatPurchasePatterns || [])
+        .filter((pattern) => !pattern.isConsumable)
+        .slice(0, 8)
+        .map((pattern) => ({
+          title: pattern.title || "",
+          category: pattern.category || "other",
+          orderCount: pattern.orderCount || 0,
+          lastPurchasedAt: pattern.lastPurchasedAt || ""
+        })),
+      recentPurchases: buildRecentPurchases(nonConsumables).slice(0, 8),
+      recentDuplicateCandidates: buildRecentDuplicateCandidates(nonConsumables)
+    };
+  }
+
+  function buildRecentDuplicateCandidates(nonConsumables) {
+    const ordered = [...nonConsumables]
+      .sort((left, right) => (right.purchaseTimestamp || 0) - (left.purchaseTimestamp || 0));
+    const seenBySignature = new Map();
+    const output = [];
+
+    for (const item of ordered) {
+      const signature = item.signature || "";
+      if (!signature) {
+        continue;
+      }
+
+      const previous = seenBySignature.get(signature);
+      if (
+        previous &&
+        item.purchaseTimestamp &&
+        previous.purchaseTimestamp &&
+        Math.abs(previous.purchaseTimestamp - item.purchaseTimestamp) <= (1000 * 60 * 60 * 24 * 180)
+      ) {
+        output.push({
+          title: item.productTitle,
+          category: item.category || "other",
+          brand: item.brand || "",
+          lastPurchasedAt: new Date(previous.purchaseTimestamp).toISOString(),
+          priorVariant: previous.primarySize || previous.primaryColor || previous.variantSignature || "",
+          currentVariant: item.primarySize || item.primaryColor || item.variantSignature || ""
+        });
+      }
+
+      if (!seenBySignature.has(signature)) {
+        seenBySignature.set(signature, item);
+      }
+
+      if (output.length >= 8) {
+        break;
+      }
+    }
+
+    return output;
   }
 
   function buildPossibleReturnSignals(normalizedItems, topSizesByCategory, topColors) {

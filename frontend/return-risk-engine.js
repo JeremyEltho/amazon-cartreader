@@ -6,7 +6,10 @@
     "http://localhost:3001/api/return-risk-reasoning",
     "http://127.0.0.1:3001/api/return-risk-reasoning"
   ];
-
+  const DIRECT_GEMINI_MODEL_CANDIDATES = [
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash"
+  ];
   const COLOR_TOKENS = [
     "black", "blue", "white", "red", "green", "gray", "grey", "pink",
     "purple", "brown", "beige", "yellow", "orange", "silver"
@@ -19,9 +22,9 @@
     "fragrance free", "unscented", "lavender", "citrus", "rose", "sandalwood",
     "eucalyptus", "peppermint", "vanilla", "coconut"
   ];
-
   const PRIMARY_REASON_VALUES = new Set([
     "size_mismatch",
+    "fit_guidance_conflict",
     "duplicate_order",
     "unfamiliar_brand",
     "unusual_variant",
@@ -29,7 +32,6 @@
     "quality_risk",
     "none"
   ]);
-
   const RECOMMENDED_ACTION_VALUES = new Set([
     "keep",
     "review_size",
@@ -38,15 +40,47 @@
     "remove_duplicate",
     "switch_variant"
   ]);
+  const CART_TAG_VALUES = new Set([
+    "size_mismatch",
+    "repeat_purchase",
+    "unusual_variant",
+    "duplicate_order"
+  ]);
+  const CART_RESPONSE_SCHEMA = {
+    type: "OBJECT",
+    properties: {
+      risk_level: {
+        type: "STRING",
+        enum: ["low", "moderate", "high"]
+      },
+      tags: {
+        type: "ARRAY",
+        items: {
+          type: "STRING",
+          enum: ["size_mismatch", "repeat_purchase", "unusual_variant", "duplicate_order"]
+        }
+      },
+      summary: { type: "STRING" },
+      action: { type: "STRING" },
+      sustainability: { type: "STRING" }
+    },
+    required: ["risk_level", "tags", "summary", "action", "sustainability"]
+  };
 
   global.ReturnRiskEngine = {
     DEFAULT_RETURN_RISK_ENDPOINT,
     FALLBACK_RETURN_RISK_ENDPOINTS,
+    DIRECT_GEMINI_MODEL_CANDIDATES,
     normalizeCartItem,
-    scoreCartItem,
+    normalizeProductPage,
+    buildProfileForAnalysis,
+    loadStoredProfileForAnalysis,
+    buildCartReasoningInput,
+    buildProductPageReasoningInput,
+    buildReasoningInput,
     analyzeCartItems,
-    requestGeminiReasoning,
-    buildReasoningInput
+    analyzeProductPage,
+    requestGeminiReasoning
   };
 
   function normalizeCartItem(rawItem, profile) {
@@ -57,9 +91,9 @@
     if (rawItem && rawItem.isShoe) {
       category = "shoes";
     }
+
     const brand = inferBrand(title, profile);
     const size = inferSize(rawItem, combined);
-    const sizeCategory = inferSizeCategory(combined, category);
     const color = inferByLabelOrToken(rawItem, combined, "color", COLOR_TOKENS);
     const flavor = inferByLabelOrToken(rawItem, combined, "flavor", FLAVOR_TOKENS);
     const scent = inferScent(rawItem, combined);
@@ -70,11 +104,11 @@
     const variantSignature = buildVariantSignature(size, color, flavor, scent, variationText);
 
     return {
+      asin: sanitizeText(rawItem && rawItem.asin),
       title,
       category,
       brand,
       size,
-      sizeCategory,
       color,
       flavor,
       scent,
@@ -86,201 +120,299 @@
     };
   }
 
-  function scoreCartItem(rawItem, profile) {
-    const item = normalizeCartItem(rawItem, profile);
-    const signals = [];
-    const profileSignals = profile && profile.possibleReturnSignals ? profile.possibleReturnSignals : {};
-    const profileTopColors = new Set((profile && profile.topColors ? profile.topColors : []).slice(0, 5).map((entry) => entry.value));
-    const profileTopBrands = new Set((profile && profile.topBrands ? profile.topBrands : []).slice(0, 5).map((entry) => entry.value));
-    const topSizesByCategory = profile && profile.topSizesByCategory ? profile.topSizesByCategory : {};
-    const categoryPriceStats = profile && profile.categoryPriceStats ? profile.categoryPriceStats : {};
-    const categoryQtyStats = profile && profile.categoryQuantityStats ? profile.categoryQuantityStats : {};
-    const repeatPatterns = Array.isArray(profile && profile.repeatPurchasePatterns) ? profile.repeatPurchasePatterns : [];
-
-    let returnRiskScore = 0.08
-      + (Number(profileSignals.sizeMismatchRate) || 0) * 0.2
-      + (Number(profileSignals.brandSwitchRate) || 0) * 0.1
-      + (Number(profileSignals.colorOutlierRate) || 0) * 0.1;
-    let accidentalOrderScore = 0.05 + (Number(profileSignals.duplicatePurchaseRate) || 0) * 0.2;
-
-    const preferredSizeEntry = Array.isArray(topSizesByCategory[item.sizeCategory])
-      ? topSizesByCategory[item.sizeCategory][0]
-      : (Array.isArray(topSizesByCategory[item.category]) ? topSizesByCategory[item.category][0] : null);
-    const preferredSize = preferredSizeEntry && preferredSizeEntry.value ? preferredSizeEntry.value : "";
-    if (item.size && preferredSize && item.size !== preferredSize) {
-      addSignal(signals, "size_mismatch", 0.35, `User usually buys ${item.sizeCategory || item.category} size ${preferredSize}. This item is size ${item.size}.`);
-      returnRiskScore += 0.35;
-      accidentalOrderScore += 0.12;
-    }
-
-    if (item.color && profileTopColors.size > 0 && !profileTopColors.has(item.color)) {
-      addSignal(signals, "unusual_variant", 0.12, `Color ${item.color} is outside common historical color preferences.`);
-      returnRiskScore += 0.12;
-    }
-
-    if (item.brand && profileTopBrands.size > 0 && !profileTopBrands.has(item.brand)) {
-      addSignal(signals, "unfamiliar_brand", 0.16, `Brand ${item.brand} appears less common in prior purchases.`);
-      returnRiskScore += 0.16;
-      accidentalOrderScore += 0.08;
-    }
-
-    const matchedPattern = findPatternMatch(item, repeatPatterns);
-    if (matchedPattern && !item.isConsumable) {
-      const daysSinceLast = ageInDays(matchedPattern.lastPurchasedAt);
-      if (daysSinceLast <= 120) {
-        addSignal(signals, "duplicate_order", 0.42, `Similar non-consumable item was bought ${Math.max(1, Math.round(daysSinceLast))} day(s) ago.`);
-        accidentalOrderScore += 0.42;
-        returnRiskScore += 0.14;
-      }
-      if (matchedPattern.variantCount > 1 && item.variantSignature && daysSinceLast <= 45) {
-        addSignal(signals, "unusual_variant", 0.18, "Item matches a recently reordered product family with multiple variants.");
-        returnRiskScore += 0.18;
-      }
-    }
-
-    if (matchedPattern && item.isConsumable) {
-      // Repeats for consumables are often expected. Reduce accidental score.
-      accidentalOrderScore -= 0.18;
-    }
-
-    const priceStat = categoryPriceStats[item.category] || categoryPriceStats.other;
-    if (priceStat && item.price > 0) {
-      const median = Number(priceStat.median) || 0;
-      const p90 = Number(priceStat.p90) || median;
-      if ((median > 0 && item.price > median * 1.8) || (p90 > 0 && item.price > p90 * 1.3)) {
-        addSignal(signals, "price_outlier", 0.22, `Price $${item.price.toFixed(2)} is unusually high for ${item.category}.`);
-        returnRiskScore += 0.22;
-      }
-    }
-
-    const qtyStat = categoryQtyStats[item.category] || categoryQtyStats.other;
-    if (qtyStat && item.quantity > 0) {
-      const average = Number(qtyStat.average) || 1;
-      if (item.quantity >= Math.max(2, Math.ceil(average * 2.2))) {
-        addSignal(signals, "duplicate_order", 0.16, `Quantity ${item.quantity} is well above your typical quantity (${average.toFixed(1)}).`);
-        accidentalOrderScore += 0.16;
-        returnRiskScore += 0.08;
-      }
-    }
-
-    if (!item.isConsumable && item.quantity > 1) {
-      accidentalOrderScore += 0.06;
-    }
-
-    returnRiskScore = clamp01(returnRiskScore);
-    accidentalOrderScore = clamp01(accidentalOrderScore);
-
-    const sustainability = estimateSustainabilityImpact(item, returnRiskScore, accidentalOrderScore);
+  function normalizeProductPage(rawPage) {
+    const title = sanitizeText(rawPage && rawPage.title);
+    const productDetailsSummary = sanitizeText(rawPage && rawPage.productDetailsSummary);
+    const reviewSummary = sanitizeText(rawPage && rawPage.reviewSummary);
+    const selectedVariantInfo = sanitizeText(rawPage && rawPage.selectedVariantInfo);
+    const category = sanitizeText(rawPage && rawPage.category) || inferCategory(`${title} ${productDetailsSummary}`);
+    const brand = sanitizeText(rawPage && rawPage.brand) || inferBrand(title, null);
+    const selectedSize = canonical(rawPage && rawPage.selectedSize);
+    const selectedColor = canonical(rawPage && rawPage.selectedColor);
+    const selectedFlavor = canonical(rawPage && rawPage.selectedFlavor);
+    const selectedScent = canonical(rawPage && rawPage.selectedScent);
+    const quantity = normalizePositiveInteger(rawPage && rawPage.quantity, 1);
+    const price = normalizeNumber(rawPage && rawPage.price) || 0;
+    const isConsumable = typeof rawPage?.isConsumable === "boolean"
+      ? rawPage.isConsumable
+      : inferConsumable(category, `${title} ${productDetailsSummary} ${reviewSummary}`);
+    const combinedVariantText = [
+      selectedSize,
+      selectedColor,
+      selectedFlavor,
+      selectedScent,
+      selectedVariantInfo
+    ].filter(Boolean).join(" ");
 
     return {
-      cartItem: item,
-      returnRiskScore,
-      accidentalOrderScore,
-      signals,
-      sustainability
+      asin: sanitizeText(rawPage && rawPage.asin),
+      title,
+      category,
+      brand,
+      price,
+      selectedSize,
+      selectedColor,
+      selectedFlavor,
+      selectedScent,
+      quantity,
+      isConsumable,
+      productBullets: compactStringList(rawPage && rawPage.productBullets, 8, 180),
+      productDetailsSummary: truncateText(productDetailsSummary, 1200),
+      reviewSummary: truncateText(reviewSummary, 900),
+      fitGuidance: compactStringList(rawPage && rawPage.fitGuidance, 8, 180),
+      visibleQnA: compactStringList(rawPage && rawPage.visibleQnA, 6, 220),
+      visibleRufusText: compactStringList(rawPage && rawPage.visibleRufusText, 6, 220),
+      visibleSizingLanguage: compactStringList(rawPage && rawPage.visibleSizingLanguage, 8, 180),
+      selectedVariantInfo: truncateText(selectedVariantInfo, 320),
+      signature: buildProductSignature(category, title, combinedVariantText),
+      variantSignature: buildVariantSignature(
+        selectedSize,
+        selectedColor,
+        selectedFlavor,
+        selectedScent,
+        selectedVariantInfo
+      )
     };
+  }
+
+  function buildProfileForAnalysis(baseProfile, manualPreferences, preferredShoeSize) {
+    const base = baseProfile && typeof baseProfile === "object" ? baseProfile : {};
+    const manual = manualPreferences && typeof manualPreferences === "object"
+      ? manualPreferences
+      : createEmptyManualPreferences();
+    const merged = {
+      ...base,
+      topSizesByCategory: { ...(base.topSizesByCategory || {}) },
+      topColors: Array.isArray(base.topColors) ? [...base.topColors] : [],
+      topBrands: Array.isArray(base.topBrands) ? [...base.topBrands] : [],
+      topFlavors: Array.isArray(base.topFlavors) ? [...base.topFlavors] : [],
+      topScents: Array.isArray(base.topScents) ? [...base.topScents] : [],
+      repeatPurchasePatterns: Array.isArray(base.repeatPurchasePatterns) ? [...base.repeatPurchasePatterns] : [],
+      recentPurchases: Array.isArray(base.recentPurchases) ? [...base.recentPurchases] : [],
+      consumablePatterns: base.consumablePatterns && typeof base.consumablePatterns === "object"
+        ? { ...base.consumablePatterns }
+        : {},
+      nonConsumablePatterns: base.nonConsumablePatterns && typeof base.nonConsumablePatterns === "object"
+        ? { ...base.nonConsumablePatterns }
+        : {}
+    };
+    const manualSizes = manual.preferredSizesByCategory && typeof manual.preferredSizesByCategory === "object"
+      ? manual.preferredSizesByCategory
+      : {};
+    const normalizedShoeSize = normalizeSize(manualSizes.shoes || preferredShoeSize);
+
+    if (normalizedShoeSize) {
+      merged.topSizesByCategory.shoes = [{ value: normalizedShoeSize, count: 999 }];
+    }
+
+    for (const category of ["shirts", "pants", "outerwear"]) {
+      const normalized = normalizeSize(manualSizes[category]);
+      if (normalized) {
+        merged.topSizesByCategory[category] = [{ value: normalized, count: 999 }];
+      }
+    }
+
+    if (Array.isArray(manual.topColors) && manual.topColors.length) {
+      merged.topColors = mergeManualTopEntries(manual.topColors, merged.topColors);
+    }
+
+    if (Array.isArray(manual.topBrands) && manual.topBrands.length) {
+      merged.topBrands = mergeManualTopEntries(manual.topBrands, merged.topBrands);
+    }
+
+    return merged;
+  }
+
+  async function loadStoredProfileForAnalysis() {
+    if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) {
+      return null;
+    }
+
+    try {
+      const stored = await chrome.storage.local.get([
+        "preferredShoeSize",
+        "orderPreferenceProfile",
+        "manualPreferences"
+      ]);
+
+      const merged = buildProfileForAnalysis(
+        stored.orderPreferenceProfile,
+        normalizeManualPreferences(stored.manualPreferences),
+        stored.preferredShoeSize
+      );
+
+      return hasMeaningfulProfile(merged) ? merged : null;
+    } catch (_error) {
+      return null;
+    }
   }
 
   async function analyzeCartItems(rawItems, profile, options) {
     const items = Array.isArray(rawItems) ? rawItems : [];
-    const scored = items.map((item) => {
-      const deterministic = scoreCartItem(item, profile);
-      const merged = mergeWithReasoning(deterministic, null);
-      return {
-        rawItem: item,
-        deterministic,
+    if (items.length === 0) return [];
+
+    const cartItems = items.map(buildCartReasoningCartItem);
+    const batchPayload = {
+      user_profile: buildCompactCartUserProfile(profile || {}),
+      cart_items: cartItems
+    };
+
+    try {
+      const batchDecisions = await requestBatchCartReasoning(batchPayload, options);
+      return items.map((rawItem, i) => {
+        const aiDecision = batchDecisions[i] || null;
+        return {
+          rawItem,
+          cartItem: cartItems[i],
+          aiDecision,
+          final: mergeWithReasoning(aiDecision, null)
+        };
+      });
+    } catch (error) {
+      return items.map((rawItem, i) => ({
+        rawItem,
+        cartItem: cartItems[i],
         aiDecision: null,
-        final: merged
-      };
-    });
-
-    if (options && options.skipGemini) {
-      return scored;
+        final: mergeWithReasoning(null, error)
+      }));
     }
-
-    const candidates = scored
-      .map((entry, index) => ({
-        index,
-        score: Math.max(entry.deterministic.returnRiskScore, entry.deterministic.accidentalOrderScore)
-      }))
-      .filter((entry) => entry.score >= 0.45)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 3);
-
-    for (const candidate of candidates) {
-      const current = scored[candidate.index];
-      const payload = buildReasoningInput(
-        profile || {},
-        current.deterministic.cartItem,
-        {
-          returnRiskScore: current.deterministic.returnRiskScore,
-          accidentalOrderScore: current.deterministic.accidentalOrderScore,
-          signals: current.deterministic.signals
-        },
-        ""
-      );
-
-      try {
-        const aiDecision = await requestGeminiReasoning(payload, options);
-        current.aiDecision = aiDecision;
-        current.final = mergeWithReasoning(current.deterministic, aiDecision);
-      } catch (_error) {
-        current.final = mergeWithReasoning(current.deterministic, null);
-      }
-    }
-
-    return scored;
   }
 
-  function buildReasoningInput(profile, cartItem, deterministicScores, reviewSummary) {
+  async function analyzeProductPage(rawPage, profile, options) {
+    const productPage = normalizeProductPage(rawPage);
+    const payload = buildProductPageReasoningInput(profile || {}, productPage);
+
+    try {
+      const aiDecision = await requestGeminiReasoning(payload, options);
+      return {
+        productPage,
+        aiDecision,
+        final: mergeWithReasoning(aiDecision, null)
+      };
+    } catch (error) {
+      return {
+        productPage,
+        aiDecision: null,
+        final: mergeWithReasoning(null, error)
+      };
+    }
+  }
+
+  function buildCartReasoningInput(profile, rawItem, reviewSummary) {
+    const cartItem = buildCartReasoningCartItem(rawItem);
     return {
-      user_profile: {
-        topSizesByCategory: profile && profile.topSizesByCategory ? profile.topSizesByCategory : {},
-        topColors: compactTopList(profile && profile.topColors),
-        topBrands: compactTopList(profile && profile.topBrands),
-        topFlavors: compactTopList(profile && profile.topFlavors),
-        topScents: compactTopList(profile && profile.topScents),
-        repeatPurchasePatterns: compactRepeatPatterns(profile && profile.repeatPurchasePatterns),
-        possibleReturnSignals: profile && profile.possibleReturnSignals
-          ? profile.possibleReturnSignals
-          : { sizeMismatchRate: 0, brandSwitchRate: 0, colorOutlierRate: 0, duplicatePurchaseRate: 0 }
-      },
-      cart_item: {
-        title: cartItem.title || "",
-        category: cartItem.category || "",
-        brand: cartItem.brand || "",
-        size: cartItem.size || "",
-        color: cartItem.color || "",
-        flavor: cartItem.flavor || "",
-        scent: cartItem.scent || "",
-        quantity: cartItem.quantity || 1,
-        price: cartItem.price || 0,
-        isConsumable: Boolean(cartItem.isConsumable)
-      },
-      deterministic_scores: {
-        returnRiskScore: deterministicScores.returnRiskScore || 0,
-        accidentalOrderScore: deterministicScores.accidentalOrderScore || 0,
-        signals: Array.isArray(deterministicScores.signals) ? deterministicScores.signals : []
-      },
+      user_profile: buildCompactCartUserProfile(profile),
+      product: cartItem,
       optional_review_summary: reviewSummary || ""
     };
   }
 
-  async function requestGeminiReasoning(payload, options) {
-    const preferredEndpoint = options && options.endpoint ? options.endpoint : DEFAULT_RETURN_RISK_ENDPOINT;
+  function buildProductPageReasoningInput(profile, productPage) {
+    return {
+      user_profile: buildCompactUserProfile(profile, productPage),
+      product_page: {
+        title: productPage.title || "",
+        category: productPage.category || "",
+        brand: productPage.brand || "",
+        price: productPage.price || 0,
+        selectedSize: productPage.selectedSize || "",
+        selectedColor: productPage.selectedColor || "",
+        selectedFlavor: productPage.selectedFlavor || "",
+        selectedScent: productPage.selectedScent || "",
+        quantity: productPage.quantity || 1,
+        isConsumable: Boolean(productPage.isConsumable),
+        productBullets: compactStringList(productPage.productBullets, 8, 180),
+        productDetailsSummary: productPage.productDetailsSummary || "",
+        reviewSummary: productPage.reviewSummary || "",
+        fitGuidance: compactStringList(productPage.fitGuidance, 8, 180),
+        visibleQnA: compactStringList(productPage.visibleQnA, 6, 220),
+        visibleRufusText: compactStringList(productPage.visibleRufusText, 6, 220),
+        visibleSizingLanguage: compactStringList(productPage.visibleSizingLanguage, 8, 180),
+        selectedVariantInfo: productPage.selectedVariantInfo || ""
+      }
+    };
+  }
+
+  function buildReasoningInput(profile, entity, options) {
+    if (options && options.contextType === "product_page") {
+      return buildProductPageReasoningInput(profile, entity);
+    }
+
+    return buildCartReasoningInput(profile, entity, options && options.reviewSummary ? options.reviewSummary : "");
+  }
+
+  function buildCompactUserProfile(profile, currentItem) {
+    const normalizedProfile = profile && typeof profile === "object" ? profile : {};
+    const recentSimilarPurchases = compactRecentPurchases(findRecentSimilarPurchases(currentItem, normalizedProfile.recentPurchases));
+    return {
+      topSizesByCategory: compactTopSizesByCategory(normalizedProfile.topSizesByCategory),
+      topColors: compactTopList(normalizedProfile.topColors),
+      topBrands: compactTopList(normalizedProfile.topBrands),
+      topFlavors: compactTopList(normalizedProfile.topFlavors),
+      topScents: compactTopList(normalizedProfile.topScents),
+      repeatPurchasePatterns: compactRepeatPatterns(normalizedProfile.repeatPurchasePatterns),
+      recentSimilarPurchases,
+      possibleDuplicates: recentSimilarPurchases.filter((entry) => entry.duplicateCandidate).slice(0, 4),
+      consumablePatterns: compactPatternObject(normalizedProfile.consumablePatterns),
+      nonConsumablePatterns: compactPatternObject(normalizedProfile.nonConsumablePatterns)
+    };
+  }
+
+  function buildCompactCartUserProfile(profile) {
+    const normalizedProfile = profile && typeof profile === "object" ? profile : {};
+    return {
+      topSizesByCategory: compactTopSizesByCategory(normalizedProfile.topSizesByCategory),
+      topColors: compactTopList(normalizedProfile.topColors),
+      topBrands: compactTopList(normalizedProfile.topBrands),
+      topFlavors: compactTopList(normalizedProfile.topFlavors),
+      topScents: compactTopList(normalizedProfile.topScents),
+      recentPurchases: compactRecentPurchases(normalizedProfile.recentPurchases),
+      consumablePatterns: compactPatternObject(normalizedProfile.consumablePatterns),
+      nonConsumablePatterns: compactPatternObject(normalizedProfile.nonConsumablePatterns)
+    };
+  }
+
+  function buildCartReasoningCartItem(rawItem) {
+    const title = sanitizeText(rawItem && rawItem.title);
+    const variationText = sanitizeText(rawItem && rawItem.variationText);
+    const sizeText = sanitizeText(rawItem && rawItem.sizeText);
+    const priceText = sanitizeText(rawItem && rawItem.priceText);
+    const quantityText = sanitizeText(rawItem && rawItem.quantityText);
+    const productUrl = sanitizeText(rawItem && rawItem.productUrl);
+    const asin = sanitizeText(rawItem && rawItem.asin) || extractAsinFromUrl(productUrl);
+    const rawVisibleText = truncateText(
+      sanitizeText(rawItem && rawItem.rawVisibleText)
+        || [title, variationText, sizeText, quantityText, priceText].filter(Boolean).join(" | "),
+      1200
+    );
+
+    return {
+      asin,
+      title,
+      variationText,
+      sizeText,
+      priceText,
+      quantityText,
+      productUrl,
+      rawVisibleText,
+      lineItemSummary: [title, variationText, sizeText, quantityText, priceText].filter(Boolean).join(" | ")
+    };
+  }
+
+  async function requestBatchCartReasoning(batchPayload, options) {
+    const requestOptions = options && typeof options === "object" ? options : {};
+    const preferredEndpoint = requestOptions.endpoint || DEFAULT_RETURN_RISK_ENDPOINT;
+    const runtimeApiKey = await getGeminiApiKey();
+    const backendErrors = [];
     const endpoints = dedupe([preferredEndpoint].concat(FALLBACK_RETURN_RISK_ENDPOINTS));
-    const errors = [];
+    const requestBody = runtimeApiKey ? { ...batchPayload, runtimeApiKey } : batchPayload;
 
     for (const endpoint of endpoints) {
       try {
         const response = await fetch(endpoint, {
           method: "POST",
-          credentials: "include",
-          headers: {
-            Accept: "application/json",
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify(payload)
+          headers: { Accept: "application/json", "Content-Type": "application/json" },
+          body: JSON.stringify(requestBody)
         });
 
         if (!response.ok) {
@@ -288,179 +420,598 @@
         }
 
         const body = await response.json();
-        return normalizeReasoningResponse(body && body.reasoning ? body.reasoning : body);
+        const rawItems = body && Array.isArray(body.items) ? body.items : null;
+
+        if (rawItems) {
+          return rawItems.map(normalizeCompactCartReasoning);
+        }
       } catch (error) {
-        errors.push(`${endpoint} (${describeFailure(error)})`);
+        backendErrors.push(`${endpoint} (${describeFailure(error)})`);
       }
     }
 
-    throw new Error(`Could not reach return-risk reasoning backend. Tried: ${errors.join("; ")}`);
+    // Direct Gemini fallback for batch
+    if (runtimeApiKey) {
+      const batchPrompt = [
+        "You are an ecommerce purchase risk assistant.",
+        "For EACH item in cart_items, return one risk analysis object.",
+        "Use only evidence in the JSON input. No outside product knowledge.",
+        "product fields are raw visible strings from Amazon cart rows.",
+        "Rules: flag size_mismatch when size differs from user's usual. Major apparel/footwear mismatches = high risk.",
+        "Input JSON:",
+        JSON.stringify(batchPayload),
+        'Return only valid JSON: {"items": [<one object per cart item in order>]}',
+        "Each item:",
+        JSON.stringify({
+          risk_level: "low | moderate | high",
+          tags: ["size_mismatch", "repeat_purchase", "unusual_variant", "duplicate_order"],
+          summary: "one short sentence",
+          action: "one short suggestion",
+          sustainability: "one short sentence"
+        })
+      ].join("\n");
+
+      const responseSchema = {
+        type: "OBJECT",
+        properties: {
+          items: {
+            type: "ARRAY",
+            items: {
+              type: "OBJECT",
+              properties: {
+                risk_level: { type: "STRING", enum: ["low", "moderate", "high"] },
+                tags: { type: "ARRAY", items: { type: "STRING", enum: ["size_mismatch", "repeat_purchase", "unusual_variant", "duplicate_order"] } },
+                summary: { type: "STRING" },
+                action: { type: "STRING" },
+                sustainability: { type: "STRING" }
+              },
+              required: ["risk_level", "tags", "summary", "action", "sustainability"]
+            }
+          }
+        },
+        required: ["items"]
+      };
+
+      const direct = await requestDirectGeminiReasoning(batchPrompt, runtimeApiKey, responseSchema);
+      const rawItems = direct && Array.isArray(direct.items) ? direct.items : [];
+      return rawItems.map(normalizeCompactCartReasoning);
+    }
+
+    if (backendErrors.length) {
+      throw new Error(`Could not reach reasoning backend. Tried: ${backendErrors.join("; ")}`);
+    }
+
+    throw new Error("Gemini API key is not configured and no backend reasoning service is available.");
   }
 
-  function mergeWithReasoning(deterministic, reasoning) {
-    const deterministicReturn = clamp01(deterministic.returnRiskScore || 0);
-    const deterministicAccidental = clamp01(deterministic.accidentalOrderScore || 0);
+  async function requestGeminiReasoning(payload, options) {
+    const requestOptions = options && typeof options === "object" ? options : {};
+    const preferredEndpoint = requestOptions.endpoint || DEFAULT_RETURN_RISK_ENDPOINT;
+    const runtimeApiKey = await getGeminiApiKey();
+    const backendErrors = [];
 
-    const finalReturn = reasoning
-      ? clamp01((deterministicReturn * 0.7) + (clamp01(reasoning.return_probability) * 0.3))
-      : deterministicReturn;
-    const finalAccidental = reasoning
-      ? clamp01((deterministicAccidental * 0.7) + (clamp01(reasoning.accidental_order_probability) * 0.3))
-      : deterministicAccidental;
+    if (!requestOptions.directGeminiOnly) {
+      const endpoints = dedupe([preferredEndpoint].concat(FALLBACK_RETURN_RISK_ENDPOINTS));
+      const requestBody = runtimeApiKey
+        ? { ...payload, runtimeApiKey }
+        : payload;
 
-    const fallback = fallbackRecommendation(deterministic);
-    const recommendedAction = reasoning && RECOMMENDED_ACTION_VALUES.has(reasoning.recommended_action)
-      ? reasoning.recommended_action
-      : fallback.recommended_action;
-    const primaryReason = reasoning && PRIMARY_REASON_VALUES.has(reasoning.primary_reason)
-      ? reasoning.primary_reason
-      : fallback.primary_reason;
+      for (const endpoint of endpoints) {
+        try {
+          const response = await fetch(endpoint, {
+            method: "POST",
+            headers: {
+              Accept: "application/json",
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify(requestBody)
+          });
+
+          if (!response.ok) {
+            throw await buildHttpError(response);
+          }
+
+          const body = await response.json();
+          return normalizeReasoningResponse(body && body.reasoning ? body.reasoning : body);
+        } catch (error) {
+          backendErrors.push(`${endpoint} (${describeFailure(error)})`);
+        }
+      }
+    }
+
+    if (runtimeApiKey) {
+      const prompt = buildGeminiReasoningPrompt(payload);
+      const direct = await requestDirectGeminiReasoning(prompt, runtimeApiKey, buildGeminiResponseSchema(payload));
+      return normalizeReasoningResponse(direct);
+    }
+
+    if (backendErrors.length) {
+      throw new Error(`Could not reach return-risk reasoning backend. Tried: ${backendErrors.join("; ")}`);
+    }
+
+    throw new Error("Gemini API key is not configured and no backend reasoning service is available.");
+  }
+
+  function buildGeminiReasoningPrompt(payload) {
+    if (payload && payload.product_page) {
+      return [
+        "You are an ecommerce purchase risk assistant for a sustainability focused shopping tool.",
+        "You are given structured data extracted from a product page and a user purchase preference profile.",
+        "Your job is to decide whether the current item is likely to be returned or may have been added accidentally.",
+        "Use only the provided structured inputs.",
+        "Do not invent evidence.",
+        "Be practical, concise, and conservative.",
+        "Important:",
+        "You are the only reasoning engine.",
+        "There is no local scoring system.",
+        "Base your judgment directly on the user profile, current product page data, visible fit guidance, visible review summary language, and any visible Rufus content.",
+        "Reasoning priorities:",
+        "1. Size and fit guidance matter most for apparel and footwear",
+        "2. If the page says runs large or runs small, use that heavily",
+        "3. If the selected size conflicts with the user's usual size and page guidance, increase return risk",
+        "4. Duplicate recent purchase of a non consumable may indicate accidental order",
+        "5. Repeat purchase of a consumable should usually not be treated as accidental",
+        "6. Unfamiliar brand, unusual color, scent, or flavor can slightly increase risk",
+        "7. Prefer concise recommendations that help the user decide before buying",
+        "8. Focus on reducing avoidable returns and waste",
+        "9. user_profile.possibleDuplicates contains the strongest duplicate candidates and should be treated as high-signal evidence when present",
+        "10. Map apparel items to the closest size category in user_profile.topSizesByCategory, such as shirts, pants, or outerwear, when comparing sizes",
+        "11. If the usual size and selected size are far apart and the page also says runs large or size down, that should usually produce at least moderate return risk",
+        "12. If user_profile.possibleDuplicates shows an exact recent non-consumable duplicate, accidental_order_probability should usually be at least 0.65 unless the page data suggests an intentional variant change",
+        "Input JSON:",
+        JSON.stringify(payload),
+        "warning_messages should contain up to 3 short, actionable strings. Use [] when there is nothing actionable.",
+        "Return only valid JSON in this exact schema:",
+        JSON.stringify({
+          return_probability: 0,
+          accidental_order_probability: 0,
+          primary_reason: "size_mismatch|fit_guidance_conflict|duplicate_order|unfamiliar_brand|unusual_variant|quality_risk|none",
+          explanation: "",
+          recommended_action: "keep|review_size|compare_with_past_purchase|confirm_order|remove_duplicate|switch_variant",
+          warning_messages: [],
+          sustainability_message: ""
+        })
+      ].join("\n");
+    }
+
+    return [
+      "You are an ecommerce purchase risk assistant for a sustainability-focused shopping tool.",
+      "Your job is to analyze a cart item using:",
+      "1. The user's purchase history and preferences",
+      "2. The current product details",
+      "3. Any visible fit guidance or page signals",
+      "Return concise, UI-ready output.",
+      "Do not repeat information.",
+      "Do not explain the same idea twice.",
+      "Keep everything short and clear.",
+      "Important:",
+      "1. You are the only reasoning engine.",
+      "2. Use only evidence present in the JSON input.",
+      "3. Do not use outside product knowledge or generic assumptions.",
+      "4. product fields are raw visible strings from a single Amazon cart row. Infer item type, size, variant, price, quantity, and consumable vs non-consumable status from those strings.",
+      "5. Keep return risk separate from intentionality. An item can be intentional and still have a meaningful size risk.",
+      "Rules:",
+      "- If user has bought the same item before, treat that as intentional evidence.",
+      "- If quantity > 1 and matches past behavior, treat that as intentional evidence.",
+      "- If size differs from the user's usual size, flag size mismatch.",
+      "- If size is close, like 10 vs 9.5, use only a mild warning.",
+      "- For apparel and shoes, prioritize fit accuracy.",
+      "- For named alpha sizes, differences like medium vs x-large or xx-large are major mismatches.",
+      "- Major apparel or footwear size mismatches should usually be at least moderate risk even if the purchase looks intentional, unless past purchases clearly show the same size or same variant.",
+      "- If the user bought the same item before but the past size or variant differs from the current visible size or variant, do not treat it as a safe repeat purchase. Treat it as a variant change and keep size mismatch as the stronger signal.",
+      "- Only use repeat_purchase or duplicate_order when the same item is being purchased again in the same size or when no size/variant evidence is available.",
+      "- Quantity alone does not cancel a major apparel or footwear size mismatch.",
+      "- Do not claim a brand is familiar unless it appears in user_profile.topBrands, user_profile.recentPurchases, or user_profile.repeatPurchasePatterns.",
+      "- Do not overstate risk if signals are weak.",
+      "- Avoid repeating the same reasoning in multiple fields.",
+      "Input JSON:",
+      JSON.stringify(payload),
+      "Return only valid JSON in this exact schema:",
+      JSON.stringify({
+        risk_level: "low | moderate | high",
+        tags: ["size_mismatch", "repeat_purchase", "unusual_variant", "duplicate_order"],
+        summary: "one short sentence explaining the main insight",
+        action: "one short suggestion",
+        sustainability: "one short sentence about impact"
+      })
+    ].join("\n");
+  }
+
+  async function requestDirectGeminiReasoning(prompt, apiKey, responseSchema) {
+    const attempted = [];
+
+    for (const model of DIRECT_GEMINI_MODEL_CANDIDATES) {
+      try {
+        const generationConfig = {
+          responseMimeType: "application/json",
+          temperature: 0.2
+        };
+
+        if (responseSchema) {
+          generationConfig.responseSchema = responseSchema;
+        }
+
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig
+            })
+          }
+        );
+
+        const envelope = await response.json();
+
+        if (!response.ok) {
+          const message = envelope && envelope.error && envelope.error.message
+            ? envelope.error.message
+            : `HTTP ${response.status}`;
+          throw new Error(message);
+        }
+
+        const text = envelope &&
+          envelope.candidates &&
+          envelope.candidates[0] &&
+          envelope.candidates[0].content &&
+          envelope.candidates[0].content.parts &&
+          envelope.candidates[0].content.parts[0] &&
+          envelope.candidates[0].content.parts[0].text;
+
+        if (!text) {
+          throw new Error("Gemini returned no content text.");
+        }
+
+        return extractFirstJson(text);
+      } catch (error) {
+        attempted.push(`${model} (${describeFailure(error)})`);
+      }
+    }
+
+    throw new Error(`All Gemini models failed. Tried: ${attempted.join(", ")}`);
+  }
+
+  function normalizeReasoningResponse(raw) {
+    if (raw && typeof raw === "object" && typeof raw.risk_level === "string") {
+      return normalizeCompactCartReasoning(raw);
+    }
+
+    const primaryReason = PRIMARY_REASON_VALUES.has(sanitizeText(raw && raw.primary_reason).toLowerCase())
+      ? sanitizeText(raw && raw.primary_reason).toLowerCase()
+      : "none";
+    const explanation = sanitizeText(raw && raw.explanation);
+    const returnProbability = normalizeLegacyReturnProbability(
+      clamp01(raw && raw.return_probability),
+      primaryReason,
+      explanation
+    );
+    const recommendedAction = RECOMMENDED_ACTION_VALUES.has(sanitizeText(raw && raw.recommended_action).toLowerCase())
+      ? sanitizeText(raw && raw.recommended_action).toLowerCase()
+      : "keep";
+    const warningMessages = compactStringList(raw && raw.warning_messages, 3, 160);
+
+    return {
+      return_probability: returnProbability,
+      accidental_order_probability: clamp01(raw && raw.accidental_order_probability),
+      primary_reason: primaryReason,
+      explanation,
+      recommended_action: recommendedAction,
+      warning_messages: warningMessages,
+      sustainability_message: sanitizeText(raw && raw.sustainability_message),
+      risk_level: probabilityToRiskLevel(returnProbability),
+      tags: inferLegacyCartTags(primaryReason, sanitizeText(raw && raw.explanation)),
+      summary_text: buildLegacySummaryText(warningMessages, sanitizeText(raw && raw.explanation)),
+      action_text: buildLegacyActionText(recommendedAction, primaryReason)
+    };
+  }
+
+  function normalizeCompactCartReasoning(raw) {
+    const tags = compactCartTags(raw && raw.tags);
+    const hasSizeMismatch = tags.includes("size_mismatch")
+      || sanitizeText(raw && (raw.primary_reason || raw.reason)).toLowerCase() === "size_mismatch";
+    // Accept both raw Gemini field names (summary/action/sustainability) and
+    // already-normalized backend field names (explanation/summary_text, action_text, sustainability_message).
+    const summary = sanitizeText(raw && (raw.summary || raw.explanation || raw.summary_text));
+    const actionText = sanitizeText(raw && (raw.action || raw.action_text));
+    const sustainability = sanitizeText(raw && (raw.sustainability || raw.sustainability_message));
+
+    // Size mismatch always means high return risk.
+    const riskLevel = hasSizeMismatch
+      ? "high"
+      : (() => {
+          const r = sanitizeText(raw && raw.risk_level).toLowerCase();
+          return r === "high" || r === "moderate" || r === "low" ? r : "low";
+        })();
+
+    const primaryReason = hasSizeMismatch
+      ? "size_mismatch"
+      : tags.includes("duplicate_order")
+        ? "duplicate_order"
+        : tags.includes("unusual_variant")
+          ? "unusual_variant"
+          : "none";
+    const recommendedAction = primaryReason === "size_mismatch"
+      ? "review_size"
+      : primaryReason === "duplicate_order"
+        ? "remove_duplicate"
+        : primaryReason === "unusual_variant"
+          ? "compare_with_past_purchase"
+          : tags.includes("repeat_purchase")
+            ? "keep"
+            : "confirm_order";
+
+    return {
+      return_probability: riskLevelToProbability(riskLevel),
+      accidental_order_probability: tags.includes("duplicate_order") ? 0.7 : 0,
+      primary_reason: primaryReason,
+      explanation: summary,
+      recommended_action: recommendedAction,
+      warning_messages: summary ? [summary] : [],
+      sustainability_message: sustainability,
+      risk_level: riskLevel,
+      tags,
+      summary_text: summary,
+      action_text: actionText
+    };
+  }
+
+  function describeReasoningFailure(error) {
+    const msg = sanitizeText(error && error.message) || "";
+    if (/expired|api key/i.test(msg)) {
+      return "Gemini API key is invalid or expired. Check the backend .env and restart the server.";
+    }
+    if (/404|NOT_FOUND|not found|deprecated/i.test(msg)) {
+      return "Gemini model not available for this API key. The backend will retry with the next model.";
+    }
+    if (/network|fetch|ECONNREFUSED|Failed to fetch/i.test(msg)) {
+      return "Local backend is unreachable. Make sure the server is running on port 3000.";
+    }
+    if (msg) {
+      return `Gemini reasoning failed: ${msg}`;
+    }
+    return "Gemini reasoning unavailable.";
+  }
+
+  function mergeWithReasoning(reasoning, error) {
+    const finalReturn = reasoning ? clamp01(reasoning.return_probability) : 0;
+    const finalAccidental = reasoning ? clamp01(reasoning.accidental_order_probability) : 0;
+    const warningMessages = reasoning && reasoning.warning_messages && reasoning.warning_messages.length
+      ? reasoning.warning_messages
+      : [];
 
     return {
       return_probability: finalReturn,
       accidental_order_probability: finalAccidental,
-      primary_reason: primaryReason,
+      primary_reason: reasoning ? reasoning.primary_reason : "none",
       explanation: reasoning && reasoning.explanation
         ? reasoning.explanation
-        : fallback.explanation,
-      recommended_action: recommendedAction,
+        : describeReasoningFailure(error),
+      recommended_action: reasoning ? reasoning.recommended_action : "confirm_order",
+      warning_messages: warningMessages,
       sustainability_message: reasoning && reasoning.sustainability_message
         ? reasoning.sustainability_message
-        : deterministic.sustainability.message,
-      label: finalReturn >= 0.7 ? "high return risk" : finalReturn >= 0.45 ? "moderate return risk" : "low return risk",
+        : "",
+      label: reasoning && reasoning.risk_level
+        ? `${reasoning.risk_level} return risk`
+        : finalReturn >= 0.7 ? "high return risk" : finalReturn >= 0.45 ? "moderate return risk" : "low return risk",
       accidentalLabel: finalAccidental >= 0.6 ? "possible accidental order" : "",
-      sustainability: deterministic.sustainability
+      tags: reasoning && Array.isArray(reasoning.tags) ? reasoning.tags : [],
+      summaryText: reasoning && reasoning.summary_text ? reasoning.summary_text : "",
+      actionText: reasoning && reasoning.action_text ? reasoning.action_text : "",
+      sustainability: {
+        avoidableReturnEvent: false,
+        estimatedAddedShippingKg: 0,
+        scorePenalty: 0,
+        message: ""
+      }
     };
   }
 
-  function fallbackRecommendation(deterministic) {
-    const signals = Array.isArray(deterministic.signals) ? deterministic.signals : [];
-    const strongest = signals[0] || null;
+  function compactTopSizesByCategory(source) {
+    const input = source && typeof source === "object" ? source : {};
+    const output = {};
 
-    if (!strongest) {
-      return {
-        primary_reason: "none",
-        recommended_action: "keep",
-        explanation: "No strong risk signals detected from past purchase behavior."
-      };
+    for (const category of ["shoes", "shirts", "pants", "outerwear"]) {
+      if (!Array.isArray(input[category])) {
+        continue;
+      }
+
+      output[category] = input[category]
+        .slice(0, 3)
+        .map((entry) => ({
+          value: sanitizeText(entry && entry.value).toLowerCase(),
+          count: normalizePositiveInteger(entry && entry.count, 0)
+        }))
+        .filter((entry) => entry.value);
     }
 
-    if (strongest.type === "size_mismatch") {
-      return {
-        primary_reason: "size_mismatch",
-        recommended_action: "review_size",
-        explanation: strongest.explanation
-      };
-    }
-
-    if (strongest.type === "duplicate_order") {
-      return {
-        primary_reason: "duplicate_order",
-        recommended_action: "remove_duplicate",
-        explanation: strongest.explanation
-      };
-    }
-
-    if (strongest.type === "unfamiliar_brand") {
-      return {
-        primary_reason: "unfamiliar_brand",
-        recommended_action: "compare_with_past_purchase",
-        explanation: strongest.explanation
-      };
-    }
-
-    if (strongest.type === "price_outlier") {
-      return {
-        primary_reason: "price_outlier",
-        recommended_action: "confirm_order",
-        explanation: strongest.explanation
-      };
-    }
-
-    return {
-      primary_reason: "unusual_variant",
-      recommended_action: "switch_variant",
-      explanation: strongest.explanation
-    };
-  }
-
-  function normalizeReasoningResponse(raw) {
-    return {
-      return_probability: clamp01(raw && raw.return_probability),
-      accidental_order_probability: clamp01(raw && raw.accidental_order_probability),
-      primary_reason: PRIMARY_REASON_VALUES.has(raw && raw.primary_reason) ? raw.primary_reason : "none",
-      explanation: sanitizeText(raw && raw.explanation),
-      recommended_action: RECOMMENDED_ACTION_VALUES.has(raw && raw.recommended_action) ? raw.recommended_action : "keep",
-      sustainability_message: sanitizeText(raw && raw.sustainability_message)
-    };
-  }
-
-  function estimateSustainabilityImpact(item, returnRiskScore, accidentalOrderScore) {
-    const byCategoryKg = {
-      shoes: 1.8,
-      apparel: 1.5,
-      electronics: 3.5,
-      household: 2.2,
-      skincare: 0.9,
-      supplements: 0.8,
-      grocery: 0.7,
-      other: 1.2
-    };
-    const categoryKey = item.category || "other";
-    const baseKg = byCategoryKg[categoryKey] || byCategoryKg.other;
-    const priceMultiplier = item.price > 100 ? 1.35 : item.price > 50 ? 1.15 : 1;
-    const qtyMultiplier = Math.max(1, item.quantity || 1);
-    const combinedRisk = clamp01((returnRiskScore * 0.7) + (accidentalOrderScore * 0.3));
-    const avoidableReturnEvent = combinedRisk >= 0.55;
-    const estimatedAddedShippingKg = avoidableReturnEvent
-      ? round(baseKg * priceMultiplier * qtyMultiplier)
-      : 0;
-    const scorePenalty = Math.round(combinedRisk * 24);
-    const message = avoidableReturnEvent
-      ? `If returned, this could add about ${estimatedAddedShippingKg} kg CO2e in extra shipping and processing.`
-      : "Low avoidable-return impact based on current behavior patterns.";
-
-    return {
-      avoidableReturnEvent,
-      estimatedAddedShippingKg,
-      scorePenalty,
-      message
-    };
-  }
-
-  function addSignal(signals, type, weight, explanation) {
-    signals.push({ type, weight: round(weight), explanation });
-    signals.sort((a, b) => b.weight - a.weight);
+    return output;
   }
 
   function compactTopList(entries) {
     const list = Array.isArray(entries) ? entries : [];
-    return list.slice(0, 5).map((entry) => ({
-      value: entry && entry.value ? entry.value : "",
-      count: Number(entry && entry.count) || 0
-    })).filter((entry) => entry.value);
+    return list
+      .slice(0, 5)
+      .map((entry) => ({
+        value: sanitizeText(entry && entry.value).toLowerCase(),
+        count: normalizePositiveInteger(entry && entry.count, 0)
+      }))
+      .filter((entry) => entry.value);
   }
 
   function compactRepeatPatterns(patterns) {
     const list = Array.isArray(patterns) ? patterns : [];
     return list.slice(0, 12).map((pattern) => ({
-      signature: pattern.signature || "",
-      category: pattern.category || "",
-      isConsumable: Boolean(pattern.isConsumable),
-      orderCount: Number(pattern.orderCount) || 0,
-      variantCount: Number(pattern.variantCount) || 0,
-      lastPurchasedAt: pattern.lastPurchasedAt || ""
-    }));
+      signature: sanitizeText(pattern && pattern.signature),
+      title: sanitizeText(pattern && pattern.title),
+      category: sanitizeText(pattern && pattern.category),
+      isConsumable: Boolean(pattern && pattern.isConsumable),
+      orderCount: normalizePositiveInteger(pattern && pattern.orderCount, 0),
+      variantCount: normalizePositiveInteger(pattern && pattern.variantCount, 0),
+      lastPurchasedAt: sanitizeText(pattern && pattern.lastPurchasedAt)
+    })).filter((pattern) => pattern.signature || pattern.title);
   }
 
-  function findPatternMatch(item, patterns) {
-    return patterns.find((pattern) => pattern.signature && pattern.signature === item.signature) || null;
+  function compactRecentPurchases(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    return list.slice(0, 6).map((entry) => ({
+      title: sanitizeText(entry && entry.title),
+      brand: sanitizeText(entry && entry.brand),
+      category: sanitizeText(entry && entry.category),
+      size: sanitizeText(entry && entry.size),
+      color: sanitizeText(entry && entry.color),
+      flavor: sanitizeText(entry && entry.flavor),
+      scent: sanitizeText(entry && entry.scent),
+      quantity: normalizePositiveInteger(entry && entry.quantity, 1),
+      isConsumable: Boolean(entry && entry.isConsumable),
+      purchasedAt: sanitizeText(entry && entry.purchasedAt),
+      duplicateCandidate: Boolean(entry && entry.duplicateCandidate),
+      matchReason: sanitizeText(entry && entry.matchReason)
+    })).filter((entry) => entry.title);
+  }
+
+  function compactPatternObject(patternObject) {
+    const source = patternObject && typeof patternObject === "object" ? patternObject : {};
+    const output = {};
+
+    for (const [key, value] of Object.entries(source)) {
+      if (Array.isArray(value)) {
+        output[key] = compactUnknownArray(value);
+      } else if (value && typeof value === "object") {
+        output[key] = compactPatternObject(value);
+      } else if (typeof value === "string") {
+        output[key] = truncateText(value, 180);
+      } else if (typeof value === "number" || typeof value === "boolean") {
+        output[key] = value;
+      }
+    }
+
+    return output;
+  }
+
+  function compactUnknownArray(values) {
+    return values.slice(0, 6).map((value) => {
+      if (typeof value === "string") {
+        return truncateText(value, 180);
+      }
+
+      if (!value || typeof value !== "object") {
+        return value;
+      }
+
+      const output = {};
+      for (const [key, entryValue] of Object.entries(value)) {
+        if (typeof entryValue === "string") {
+          output[key] = truncateText(entryValue, 180);
+        } else if (typeof entryValue === "number" || typeof entryValue === "boolean") {
+          output[key] = entryValue;
+        }
+      }
+      return output;
+    });
+  }
+
+  function findRecentSimilarPurchases(currentItem, recentPurchases) {
+    const items = Array.isArray(recentPurchases) ? recentPurchases : [];
+    if (!currentItem || !items.length) {
+      return [];
+    }
+
+    const currentTokens = significantTitleTokens(currentItem.title);
+    const currentSignature = sanitizeText(currentItem.signature);
+    const currentAsin = sanitizeText(currentItem.asin);
+    const currentBrand = canonical(currentItem.brand);
+    const currentCategory = canonical(currentItem.category);
+    const now = Date.now();
+
+    return items
+      .map((purchase) => {
+        const matchReason = classifyPurchaseSimilarity(
+          {
+            asin: currentAsin,
+            signature: currentSignature,
+            brand: currentBrand,
+            category: currentCategory,
+            tokens: currentTokens,
+            variantSignature: sanitizeText(currentItem.variantSignature),
+            isConsumable: Boolean(currentItem.isConsumable)
+          },
+          purchase
+        );
+
+        if (!matchReason) {
+          return null;
+        }
+
+        const purchasedAt = sanitizeText(purchase && purchase.purchasedAt);
+        const ageDays = purchasedAt ? Math.max(0, (now - Date.parse(purchasedAt)) / (1000 * 60 * 60 * 24)) : 9999;
+        const duplicateCandidate = !currentItem.isConsumable
+          && (matchReason === "asin_match" || matchReason === "exact_signature")
+          && ageDays <= 180;
+
+        return {
+          title: sanitizeText(purchase && purchase.title),
+          brand: sanitizeText(purchase && purchase.brand),
+          category: sanitizeText(purchase && purchase.category),
+          size: sanitizeText(purchase && purchase.size),
+          color: sanitizeText(purchase && purchase.color),
+          flavor: sanitizeText(purchase && purchase.flavor),
+          scent: sanitizeText(purchase && purchase.scent),
+          quantity: normalizePositiveInteger(purchase && purchase.quantity, 1),
+          isConsumable: Boolean(purchase && purchase.isConsumable),
+          purchasedAt,
+          duplicateCandidate,
+          matchReason
+        };
+      })
+      .filter(Boolean)
+      .sort((left, right) => Date.parse(right.purchasedAt || "") - Date.parse(left.purchasedAt || ""))
+      .slice(0, 6);
+  }
+
+  function classifyPurchaseSimilarity(current, purchase) {
+    if (!purchase || typeof purchase !== "object") {
+      return "";
+    }
+
+    const purchaseAsin = sanitizeText(purchase.asin);
+    const purchaseSignature = sanitizeText(purchase.signature);
+    const purchaseBrand = canonical(purchase.brand);
+    const purchaseCategory = canonical(purchase.category);
+    const purchaseTokens = significantTitleTokens(purchase.title);
+
+    if (current.asin && purchaseAsin && current.asin === purchaseAsin) {
+      return "asin_match";
+    }
+
+    if (current.signature && purchaseSignature && current.signature === purchaseSignature) {
+      return "exact_signature";
+    }
+
+    if (
+      current.brand &&
+      current.category &&
+      purchaseBrand &&
+      purchaseCategory &&
+      current.brand === purchaseBrand &&
+      current.category === purchaseCategory &&
+      countTokenOverlap(current.tokens, purchaseTokens) >= 2
+    ) {
+      return "brand_category_overlap";
+    }
+
+    return "";
   }
 
   function inferCategory(text) {
     const t = String(text || "");
     if (/\b(shoe|shoes|sneaker|boot|loafer|sandal|slipper|heel|cleat|footwear)\b/i.test(t)) return "shoes";
-    if (/\b(shirt|tee|hoodie|jacket|coat|jean|pant|dress|apparel|sweater|shorts)\b/i.test(t)) return "apparel";
+    if (/\b(jacket|coat|parka|blazer|windbreaker|outerwear)\b/i.test(t)) return "outerwear";
+    if (/\b(pant|pants|jean|jeans|jogger|joggers|legging|leggings|shorts?)\b/i.test(t)) return "pants";
+    if (/\b(shirt|tee|t-shirt|t shirt|hoodie|crewneck|jersey|tank top|top|pullover)\b/i.test(t)) return "shirts";
+    if (/\b(dress|apparel|sweater|clothing)\b/i.test(t)) return "apparel";
     if (/\b(phone|camera|charger|cable|speaker|tablet|monitor|security cam|electronics)\b/i.test(t)) return "electronics";
     if (/\b(shampoo|sunscreen|cleanser|serum|lotion|moisturizer|skincare)\b/i.test(t)) return "skincare";
     if (/\b(vitamin|supplement|protein|creatine|omega|capsule)\b/i.test(t)) return "supplements";
@@ -493,11 +1044,18 @@
   function inferSize(rawItem, combinedText) {
     const direct = sanitizeText(rawItem && rawItem.sizeText);
     if (direct) {
-      return canonical(direct);
+      return canonical(normalizeDetectedSizeValue(direct));
     }
 
-    const labelMatch = String(combinedText || "").match(/\bsize\s*[:\-]?\s*(xxs|xs|s|m|l|xl|xxl|xxxl|small|medium|large|[0-9]{1,2}(?:\.[0-9])?|[0-9]{2}\s*x\s*[0-9]{2})\b/i);
-    return labelMatch && labelMatch[1] ? canonical(labelMatch[1]) : "";
+    const title = sanitizeText(rawItem && rawItem.title);
+    const variation = sanitizeText(rawItem && rawItem.variationText);
+    const labeledMatch = `${variation} ${title} ${String(combinedText || "")}`.match(/\bsize\s*[:\-]?\s*((?:xx|x)?-?(?:small|large)|xxs|xs|s|m|l|xl|xxl|xxxl|small|medium|large|[0-9]{1,2}(?:\.[0-9])?|[0-9]{2}\s*x\s*[0-9]{2})\b/i);
+    if (labeledMatch && labeledMatch[1]) {
+      return canonical(normalizeDetectedSizeValue(labeledMatch[1]));
+    }
+
+    const inferred = inferUnlabeledSize(`${variation} ${title}`, inferCategory(`${title} ${variation}`));
+    return inferred ? canonical(normalizeDetectedSizeValue(inferred)) : "";
   }
 
   function inferByLabelOrToken(rawItem, combinedText, label, tokens) {
@@ -524,7 +1082,14 @@
   }
 
   function inferConsumable(category, combinedText) {
-    if (category === "shoes" || category === "apparel" || category === "electronics") {
+    if (
+      category === "shoes"
+      || category === "shirts"
+      || category === "pants"
+      || category === "outerwear"
+      || category === "apparel"
+      || category === "electronics"
+    ) {
       return false;
     }
 
@@ -535,13 +1100,55 @@
     return /\b(shampoo|cleanser|soap|lotion|sunscreen|vitamin|supplement|coffee|tea|snack|food|body wash)\b/i.test(combinedText || "");
   }
 
-  function inferSizeCategory(text, category) {
-    const t = String(text || "");
-    if (/\b(shoe|shoes|sneaker|boot|loafer|sandal|slipper|heel|cleat|footwear)\b/i.test(t) || category === "shoes") return "shoes";
-    if (/\b(shirt|tee|t-shirt|top|crewneck|hoodie|sweater)\b/i.test(t)) return "shirts";
-    if (/\b(pant|pants|jean|jeans|short|shorts|legging|jogger)\b/i.test(t)) return "pants";
-    if (/\b(jacket|coat|parka|outerwear|blazer|windbreaker)\b/i.test(t)) return "outerwear";
+  function inferUnlabeledSize(text, category) {
+    const source = sanitizeText(text);
+    if (!source) {
+      return "";
+    }
+
+    const namedMatch = source.match(/\b(xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|xxs|xs|xl|xxl|xxxl)\b/i);
+    if (namedMatch && namedMatch[1]) {
+      return namedMatch[1];
+    }
+
+    const inseamMatch = source.match(/\b(\d{2}\s*x\s*\d{2})\b/i);
+    if (inseamMatch && inseamMatch[1]) {
+      return inseamMatch[1];
+    }
+
+    if (category === "shoes" || /\b(us|shoe|shoes|sneaker|sneakers|boots?)\b/i.test(source)) {
+      const numericMatch = source.match(/(?:^|[\s,(])(\d{1,2}(?:\.\d)?)(?=(?:[\s,)]|$))/);
+      if (numericMatch && numericMatch[1]) {
+        return numericMatch[1];
+      }
+    }
+
     return "";
+  }
+
+  function normalizeDetectedSizeValue(value) {
+    const normalized = sanitizeText(value).toLowerCase();
+
+    switch (normalized) {
+      case "xxs":
+        return "xx-small";
+      case "xs":
+        return "x-small";
+      case "s":
+        return "small";
+      case "m":
+        return "medium";
+      case "l":
+        return "large";
+      case "xl":
+        return "x-large";
+      case "xxl":
+        return "xx-large";
+      case "xxxl":
+        return "xxx-large";
+      default:
+        return normalized;
+    }
   }
 
   function parseQuantity(quantityText) {
@@ -557,32 +1164,149 @@
     return Number.isFinite(value) ? value : 0;
   }
 
-  function ageInDays(isoDate) {
-    if (!isoDate) {
-      return 9999;
+  function mergeManualTopEntries(manualValues, existingEntries) {
+    const output = [];
+    const seen = new Set();
+
+    for (const value of manualValues) {
+      const normalized = String(value || "").trim().toLowerCase();
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      output.push({ value: normalized, count: 999 });
     }
-    const parsed = Date.parse(isoDate);
-    if (Number.isNaN(parsed)) {
-      return 9999;
+
+    for (const entry of existingEntries || []) {
+      const normalized = String(entry && entry.value ? entry.value : "").trim().toLowerCase();
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      output.push({ value: normalized, count: Number(entry.count) || 1 });
     }
-    return (Date.now() - parsed) / (1000 * 60 * 60 * 24);
+
+    return output.slice(0, 6);
   }
 
-  function sanitizeText(value) {
-    return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  function normalizeManualPreferences(input) {
+    const empty = createEmptyManualPreferences();
+    if (!input || typeof input !== "object") {
+      return empty;
+    }
+
+    const sizes = input.preferredSizesByCategory && typeof input.preferredSizesByCategory === "object"
+      ? input.preferredSizesByCategory
+      : {};
+
+    return {
+      preferredSizesByCategory: {
+        shoes: normalizeSize(sizes.shoes || empty.preferredSizesByCategory.shoes),
+        shirts: normalizeSize(sizes.shirts || empty.preferredSizesByCategory.shirts),
+        pants: normalizeSize(sizes.pants || empty.preferredSizesByCategory.pants),
+        outerwear: normalizeSize(sizes.outerwear || empty.preferredSizesByCategory.outerwear)
+      },
+      topColors: splitCsvList(Array.isArray(input.topColors) ? input.topColors.join(",") : input.topColors),
+      topBrands: splitCsvList(Array.isArray(input.topBrands) ? input.topBrands.join(",") : input.topBrands)
+    };
   }
 
-  function canonical(value) {
+  function createEmptyManualPreferences() {
+    return {
+      preferredSizesByCategory: {
+        shoes: "",
+        shirts: "",
+        pants: "",
+        outerwear: ""
+      },
+      topColors: [],
+      topBrands: []
+    };
+  }
+
+  function splitCsvList(value) {
+    return String(value || "")
+      .split(",")
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean)
+      .slice(0, 6);
+  }
+
+  function hasMeaningfulProfile(profile) {
+    if (!profile || typeof profile !== "object") {
+      return false;
+    }
+
+    return Boolean(
+      (profile.topSizesByCategory && Object.keys(profile.topSizesByCategory).length)
+      || (Array.isArray(profile.topColors) && profile.topColors.length)
+      || (Array.isArray(profile.topBrands) && profile.topBrands.length)
+      || (Array.isArray(profile.repeatPurchasePatterns) && profile.repeatPurchasePatterns.length)
+    );
+  }
+
+  function normalizeSize(value) {
     return sanitizeText(value).toLowerCase();
   }
 
-  function toSignature(value) {
-    return canonical(value).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  function significantTitleTokens(value) {
+    const stopWords = new Set([
+      "the", "and", "for", "with", "from", "pack", "count", "size", "color",
+      "mens", "women", "womens", "men", "item", "inch", "inches", "ounce", "ounces"
+    ]);
+
+    return String(value || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .split(/\s+/)
+      .filter((token) => token.length >= 3 && !stopWords.has(token));
+  }
+
+  function countTokenOverlap(left, right) {
+    const rightSet = new Set(right || []);
+    return (left || []).filter((token) => rightSet.has(token)).length;
+  }
+
+  function normalizePositiveInteger(value, fallback) {
+    const parsed = Number.parseInt(value, 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+  }
+
+  function normalizeNumber(value) {
+    if (value == null || value === "") {
+      return null;
+    }
+
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
+  }
+
+  function compactStringList(values, maxItems, maxChars) {
+    const list = Array.isArray(values) ? values : [];
+    const seen = new Set();
+    const output = [];
+
+    for (const value of list) {
+      const normalized = truncateText(sanitizeText(value), maxChars || 180);
+      if (!normalized) {
+        continue;
+      }
+
+      const key = normalized.toLowerCase();
+      if (seen.has(key)) {
+        continue;
+      }
+
+      seen.add(key);
+      output.push(normalized);
+
+      if (output.length >= (maxItems || 5)) {
+        break;
+      }
+    }
+
+    return output;
   }
 
   function buildProductSignature(category, title, variationText) {
     const reduced = canonical(`${category || ""} ${title || ""} ${variationText || ""}`)
-      .replace(/\b(?:size|color|flavor|scent)\b.*$/i, "")
+      .replace(/\b(?:size|color|flavor|flavour|scent)\b.*$/i, "")
       .replace(/\b(?:\d+(\.\d+)?\s*(oz|ounce|ounces|ml|pack|count|ct|ft|inch|inches))\b/gi, "")
       .replace(/\b(?:black|blue|red|green|white|gray|grey|pink|purple|brown|beige|yellow|orange|silver)\b/gi, "")
       .replace(/\s+/g, " ")
@@ -595,12 +1319,183 @@
     return toSignature(`${size || ""} ${color || ""} ${flavor || ""} ${scent || ""} ${variationText || ""}`);
   }
 
-  function dedupe(values) {
-    return Array.from(new Set((values || []).filter(Boolean)));
+  function canonical(value) {
+    return sanitizeText(value).toLowerCase();
   }
 
-  function round(value) {
-    return Math.round((Number(value) || 0) * 1000) / 1000;
+  function sanitizeText(value) {
+    return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  }
+
+  function truncateText(value, maxLength) {
+    const text = sanitizeText(value);
+    if (!text || !maxLength || text.length <= maxLength) {
+      return text;
+    }
+
+    return `${text.slice(0, maxLength - 1).trim()}…`;
+  }
+
+  function toSignature(value) {
+    return canonical(value).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  }
+
+  function extractAsinFromUrl(url) {
+    const source = sanitizeText(url);
+    if (!source) {
+      return "";
+    }
+
+    const match = source.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i);
+    return match && match[1] ? match[1].toUpperCase() : "";
+  }
+
+  function compactCartTags(values) {
+    const list = Array.isArray(values) ? values : [];
+    const seen = new Set();
+    const output = [];
+
+    for (const value of list) {
+      const normalized = sanitizeText(value).toLowerCase();
+      if (!CART_TAG_VALUES.has(normalized) || seen.has(normalized)) {
+        continue;
+      }
+      seen.add(normalized);
+      output.push(normalized);
+      if (output.length >= 4) {
+        break;
+      }
+    }
+
+    return output;
+  }
+
+  function riskLevelToProbability(riskLevel) {
+    switch (riskLevel) {
+      case "high":
+        return 0.8;
+      case "moderate":
+        return 0.55;
+      default:
+        return 0.2;
+    }
+  }
+
+  function probabilityToRiskLevel(probability) {
+    if (probability >= 0.7) {
+      return "high";
+    }
+
+    if (probability >= 0.45) {
+      return "moderate";
+    }
+
+    return "low";
+  }
+
+  function normalizeLegacyReturnProbability(probability, primaryReason, explanation) {
+    if (primaryReason !== "size_mismatch") {
+      return probability;
+    }
+
+    const normalized = sanitizeText(explanation).toLowerCase();
+
+    if (/\b(significant|major|material)\b/.test(normalized) && /\bsize difference\b/.test(normalized)) {
+      return Math.max(probability, 0.55);
+    }
+
+    if (/\b(slight|small)\b/.test(normalized) && /\b(close match|risk|difference)\b/.test(normalized)) {
+      return Math.min(Math.max(probability, 0.1), 0.2);
+    }
+
+    return probability;
+  }
+
+  function buildGeminiResponseSchema(payload) {
+    return payload && payload.product_page ? null : CART_RESPONSE_SCHEMA;
+  }
+
+  function inferLegacyCartTags(primaryReason, explanation) {
+    const tags = [];
+    if (primaryReason === "size_mismatch") {
+      tags.push("size_mismatch");
+    } else if (primaryReason === "duplicate_order") {
+      tags.push("duplicate_order");
+    } else if (primaryReason === "unusual_variant") {
+      tags.push("unusual_variant");
+    }
+
+    if (/\brepeat purchase\b/i.test(explanation) || /\blooks intentional\b/i.test(explanation)) {
+      tags.push("repeat_purchase");
+    }
+
+    return compactCartTags(tags);
+  }
+
+  function buildLegacySummaryText(warningMessages, explanation) {
+    if (warningMessages && warningMessages.length) {
+      return sanitizeText(warningMessages[0]);
+    }
+
+    return firstSentence(explanation, 160);
+  }
+
+  function buildLegacyActionText(recommendedAction, primaryReason) {
+    switch (recommendedAction) {
+      case "review_size":
+        return "Double-check the size before ordering.";
+      case "remove_duplicate":
+        return "Remove the extra item if you do not need it.";
+      case "compare_with_past_purchase":
+        return "Compare this variant with your past purchase.";
+      case "switch_variant":
+        return "Consider switching to your usual variant.";
+      case "confirm_order":
+        return "Confirm this purchase is intentional.";
+      case "keep":
+        return primaryReason === "duplicate_order"
+          ? "Confirm you still need this repeat order."
+          : "No action needed if this looks right.";
+      default:
+        return "";
+    }
+  }
+
+  function firstSentence(text, maxLength) {
+    const normalized = sanitizeText(text);
+    if (!normalized) {
+      return "";
+    }
+
+    const match = normalized.match(/^[^.?!]+[.?!]?/);
+    const sentence = match && match[0] ? match[0].trim() : normalized;
+    return truncateText(sentence, maxLength || 160);
+  }
+
+  function extractFirstJson(text) {
+    const stripped = String(text || "")
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```\s*$/i, "")
+      .trim();
+
+    try {
+      return JSON.parse(stripped);
+    } catch (_error) {
+      // Fall through to object extraction.
+    }
+
+    const start = stripped.indexOf("{");
+    const end = stripped.lastIndexOf("}");
+
+    if (start !== -1 && end > start) {
+      return JSON.parse(stripped.slice(start, end + 1));
+    }
+
+    throw new Error("No JSON object found in Gemini response.");
+  }
+
+  function dedupe(values) {
+    return Array.from(new Set((values || []).filter(Boolean)));
   }
 
   function clamp01(value) {
@@ -619,14 +1514,43 @@
   async function buildHttpError(response) {
     try {
       const payload = await response.json();
-      const message = payload && (payload.error || payload.note) ? payload.error || payload.note : "";
+      const message = payload && (payload.error || payload.note)
+        ? payload.error || payload.note
+        : "";
       if (message) {
         return new Error(`Backend request failed with status ${response.status}: ${message}`);
       }
     } catch (_error) {
-      // No-op.
+      // Ignore body parse errors.
     }
 
     return new Error(`Backend request failed with status ${response.status}.`);
+  }
+
+  async function getGeminiApiKey() {
+    const runtimeKey = typeof window.ECOCART_GEMINI_API_KEY === "string"
+      ? window.ECOCART_GEMINI_API_KEY.trim()
+      : "";
+
+    if (runtimeKey) {
+      return runtimeKey;
+    }
+
+    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+      try {
+        const stored = await chrome.storage.local.get("geminiApiKey");
+        const key = stored && typeof stored.geminiApiKey === "string"
+          ? stored.geminiApiKey.trim()
+          : "";
+
+        if (key) {
+          return key;
+        }
+      } catch (_error) {
+        // ignore
+      }
+    }
+
+    return "";
   }
 })(window);

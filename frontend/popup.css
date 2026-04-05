@@ -136,6 +136,53 @@ body {
 .ai-tips { margin: 0; padding: 0 0 0 14px; list-style: disc; }
 .ai-tips li { font-size: 12px; color: #374151; margin-bottom: 3px; }
 
+/* ── Manual preference prompts ── */
+.manual-prefs {
+  margin-top: 10px;
+  padding: 10px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  display: grid;
+  gap: 8px;
+}
+.manual-prefs__title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.manual-prefs__missing {
+  margin: 0;
+  font-size: 11px;
+  color: #475569;
+}
+.manual-prefs__grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.manual-prefs__field {
+  display: grid;
+  gap: 3px;
+  font-size: 11px;
+  color: #334155;
+}
+.manual-prefs__field input {
+  width: 100%;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: #0f172a;
+  background: #fff;
+}
+.manual-prefs__field input:focus {
+  outline: 2px solid #bfdbfe;
+  outline-offset: 1px;
+  border-color: #93c5fd;
+}
+
 /* ── Cart ── */
 .cart-header {
   display: flex;

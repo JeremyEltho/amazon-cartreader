@@ -69,6 +69,39 @@
           <p id="ai-rec-loading" class="state-detail" hidden>Analyzing your profile with Gemini…</p>
           <p id="profile-sync-status" class="state-detail" hidden></p>
 
+          <div id="manual-preferences-panel" class="manual-prefs" hidden>
+            <p id="manual-preferences-title" class="manual-prefs__title">Help complete your preference profile</p>
+            <p id="manual-preferences-missing" class="manual-prefs__missing"></p>
+            <div class="manual-prefs__grid">
+              <label class="manual-prefs__field">
+                <span>Shoe size</span>
+                <input id="manual-size-shoes" type="text" placeholder="e.g. 10.5">
+              </label>
+              <label class="manual-prefs__field">
+                <span>Shirt size</span>
+                <input id="manual-size-shirts" type="text" placeholder="e.g. medium">
+              </label>
+              <label class="manual-prefs__field">
+                <span>Pants size</span>
+                <input id="manual-size-pants" type="text" placeholder="e.g. 32x30">
+              </label>
+              <label class="manual-prefs__field">
+                <span>Outerwear size</span>
+                <input id="manual-size-outerwear" type="text" placeholder="e.g. large">
+              </label>
+            </div>
+            <label class="manual-prefs__field">
+              <span>Preferred colors (comma separated)</span>
+              <input id="manual-top-colors" type="text" placeholder="e.g. black, blue, white">
+            </label>
+            <label class="manual-prefs__field">
+              <span>Preferred brands (comma separated)</span>
+              <input id="manual-top-brands" type="text" placeholder="e.g. nike, under armour">
+            </label>
+            <button id="save-manual-prefs-btn" class="btn btn--secondary" type="button">Save profile hints</button>
+            <p id="manual-preferences-status" class="state-detail" hidden></p>
+          </div>
+
           <button id="rescan-btn" class="link-btn" type="button">Rescan orders</button>
         </div>
 
