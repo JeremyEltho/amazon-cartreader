@@ -759,8 +759,9 @@
         border: 1.5px solid #a7f3d0;
         background: #ffffff;
         padding: 11px 13px;
-        font-family: -apple-system, BlinkMacSystemFont, "Amazon Ember", Arial, sans-serif;
-        font-size: 13px;
+        font-family: -apple-system, BlinkMacSystemFont, "Amazon Ember", Arial, sans-serif !important;
+        font-size: 13px !important;
+        line-height: 1.4 !important;
         color: #1a2e1a;
         box-shadow: 0 1px 4px rgba(27,67,50,0.07);
       }
@@ -858,32 +859,32 @@
 
       /* body copy */
       #${ROOT_ID} .ecocart-product-widget__body {
-        margin: 8px 0 0;
-        font-size: 12px;
-        line-height: 1.55;
+        margin: 8px 0 0 !important;
+        font-size: 12px !important;
+        line-height: 1.55 !important;
         color: #1a2e1a;
       }
 
       #${ROOT_ID} .ecocart-product-widget__copy {
-        margin: 8px 0 0;
-        font-size: 12px;
-        line-height: 1.5;
+        margin: 8px 0 0 !important;
+        font-size: 12px !important;
+        line-height: 1.5 !important;
         color: #4b5563;
       }
 
       /* fit guidance — earthy amber */
       #${ROOT_ID} .ecocart-product-widget__fit {
-        margin: 5px 0 0;
-        font-size: 12px;
-        line-height: 1.4;
+        margin: 5px 0 0 !important;
+        font-size: 12px !important;
+        line-height: 1.4 !important;
         color: #78350f;
       }
 
       /* actionable suggestion — forest green, slightly bold */
       #${ROOT_ID} .ecocart-product-widget__suggestion {
-        margin: 7px 0 0;
-        font-size: 12px;
-        font-weight: 600;
+        margin: 7px 0 0 !important;
+        font-size: 12px !important;
+        font-weight: 600 !important;
         color: #1b4332;
         line-height: 1.4;
         padding-left: 10px;
