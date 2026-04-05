@@ -652,12 +652,28 @@ function renderManualPreferencePrompt() {
   const profileForPrompt = getProfileForAnalysis();
   const missing = getMissingPreferenceFields(profileForPrompt);
 
-  manualSizeShoesEl.value = manualPreferences.preferredSizesByCategory.shoes || "";
-  manualSizeShirtsEl.value = manualPreferences.preferredSizesByCategory.shirts || "";
-  manualSizePantsEl.value = manualPreferences.preferredSizesByCategory.pants || "";
-  manualSizeOuterwearEl.value = manualPreferences.preferredSizesByCategory.outerwear || "";
-  manualTopColorsEl.value = manualPreferences.topColors.join(", ");
-  manualTopBrandsEl.value = manualPreferences.topBrands.join(", ");
+  const profileSizes = currentProfile && currentProfile.topSizesByCategory ? currentProfile.topSizesByCategory : {};
+  const profileTopValue = (category) => {
+    const entries = profileSizes[category];
+    return Array.isArray(entries) && entries.length && entries[0].value ? entries[0].value : "";
+  };
+  const profileColors = currentProfile && Array.isArray(currentProfile.topColors)
+    ? currentProfile.topColors.map((e) => (e && e.value ? e.value : e)).filter(Boolean).slice(0, 5)
+    : [];
+  const profileBrands = currentProfile && Array.isArray(currentProfile.topBrands)
+    ? currentProfile.topBrands.map((e) => (e && e.value ? e.value : e)).filter(Boolean).slice(0, 5)
+    : [];
+
+  manualSizeShoesEl.value = manualPreferences.preferredSizesByCategory.shoes || profileTopValue("shoes");
+  manualSizeShirtsEl.value = manualPreferences.preferredSizesByCategory.shirts || profileTopValue("shirts");
+  manualSizePantsEl.value = manualPreferences.preferredSizesByCategory.pants || profileTopValue("pants");
+  manualSizeOuterwearEl.value = manualPreferences.preferredSizesByCategory.outerwear || profileTopValue("outerwear");
+  manualTopColorsEl.value = manualPreferences.topColors.length
+    ? manualPreferences.topColors.join(", ")
+    : profileColors.join(", ");
+  manualTopBrandsEl.value = manualPreferences.topBrands.length
+    ? manualPreferences.topBrands.join(", ")
+    : profileBrands.join(", ");
 
   if (!missing.length) {
     manualPreferencesPanelEl.hidden = true;
