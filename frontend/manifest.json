@@ -26,7 +26,22 @@
       ],
       "js": [
         "eco-engine.js",
+        "return-risk-engine.js",
         "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.amazon.com/*/dp/*",
+        "https://www.amazon.com/dp/*",
+        "https://amazon.com/*/dp/*",
+        "https://amazon.com/dp/*",
+        "https://www.amazon.com/gp/product/*",
+        "https://amazon.com/gp/product/*"
+      ],
+      "js": [
+        "product-widget.js"
       ],
       "run_at": "document_idle"
     }

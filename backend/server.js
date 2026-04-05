@@ -11,6 +11,7 @@ const ORDER_PROFILE_PATH = "/api/order-preference-profile";
 const AI_PREFERENCE_PATH = "/api/ai-preference-profile";
 const RETURN_RISK_PATH = "/api/return-risk-reasoning";
 const ECO_RECOMMENDATION_PATH = "/api/eco-recommendation";
+const PRODUCT_ANALYSIS_PATH = "/api/product-page-analysis";
 const HEALTH_PATH = "/api/health";
 const ORDER_HISTORY_FILE = process.env.ORDER_HISTORY_FILE || path.join(__dirname, "imported-orders.json");
 const ORDER_HISTORY_EXAMPLE_FILE = path.join(__dirname, "imported-orders.example.json");
@@ -313,6 +314,44 @@ const server = http.createServer((request, response) => {
     return;
   }
 
+  if (url.pathname === PRODUCT_ANALYSIS_PATH) {
+    if (!GEMINI_API_KEY) {
+      sendJson(response, 503, {
+        error: "GEMINI_API_KEY is not set. Start the server with GEMINI_API_KEY=your-key npm start."
+      });
+      return;
+    }
+
+    if (request.method !== "POST") {
+      sendJson(response, 405, { error: "Method not allowed." });
+      return;
+    }
+
+    readJsonBody(request)
+      .then((payload) => {
+        const product = payload && typeof payload.product === "object" ? payload.product : {};
+        const profile = payload && typeof payload.profile === "object" ? payload.profile : null;
+
+        return callGeminiProductAnalysis(product, profile)
+          .then((analysis) => {
+            sendJson(response, 200, {
+              analysis,
+              model: GEMINI_MODEL,
+              generatedAt: new Date().toISOString()
+            });
+          })
+          .catch((error) => {
+            sendJson(response, 502, {
+              error: `Gemini product analysis failed: ${error.message}`
+            });
+          });
+      })
+      .catch((error) => {
+        sendJson(response, 400, { error: `Invalid request body: ${error.message}` });
+      });
+    return;
+  }
+
   if (request.method === "GET" && url.pathname === "/") {
     sendJson(response, 200, {
       message: "Amazon Cart Reader local backend",
@@ -322,7 +361,8 @@ const server = http.createServer((request, response) => {
         orderPreferenceProfile: ORDER_PROFILE_PATH,
         aiPreferenceProfile: AI_PREFERENCE_PATH,
         returnRiskReasoning: RETURN_RISK_PATH,
-        ecoRecommendation: ECO_RECOMMENDATION_PATH
+        ecoRecommendation: ECO_RECOMMENDATION_PATH,
+        productPageAnalysis: PRODUCT_ANALYSIS_PATH
       },
       dataSource: source.mode,
       orderHistoryFile: ORDER_HISTORY_FILE,
@@ -808,6 +848,91 @@ function callGeminiReturnRisk(inputPayload) {
   ].join("\n");
 
   return requestGeminiJson(prompt).then((decision) => normalizeReturnRiskReasoning(decision));
+}
+
+function callGeminiProductAnalysis(product, profile) {
+  const compact = (arr, key) =>
+    (Array.isArray(arr) ? arr : []).slice(0, 5).map(e => e && e[key] ? e[key] : "").filter(Boolean).join(", ") || "none";
+
+  const profileSection = profile ? [
+    `Typical sizes by category: ${JSON.stringify(profile.topSizesByCategory || {})}`,
+    `Top brands: ${compact(profile.topBrands, "value")}`,
+    `Top colors: ${compact(profile.topColors, "value")}`,
+    `Repeat purchase patterns: ${JSON.stringify((profile.repeatPurchasePatterns || []).slice(0, 8))}`,
+    `Return signal rates: ${JSON.stringify(profile.possibleReturnSignals || {})}`
+  ].join("\n") : "No purchase history available.";
+
+  const productLines = [
+    `Title: ${sanitizeText(product.title || "")}`,
+    `Brand: ${sanitizeText(product.brand || "unknown")}`,
+    `Category: ${sanitizeText(product.category || "unknown")}`,
+    `Price: ${sanitizeText(product.price || "unknown")}`,
+    `Selected size: ${sanitizeText(product.selectedSize || "not selected")}`,
+    `Selected color: ${sanitizeText(product.selectedColor || "not selected")}`,
+    product.selectedFlavor ? `Selected flavor: ${sanitizeText(product.selectedFlavor)}` : null,
+    product.selectedScent  ? `Selected scent: ${sanitizeText(product.selectedScent)}`  : null,
+    `Quantity: ${sanitizeText(String(product.quantity || 1))}`,
+    Array.isArray(product.keyFeatures) && product.keyFeatures.length
+      ? `Key features:\n${product.keyFeatures.slice(0, 5).map(f => `  • ${sanitizeText(f)}`).join("\n")}`
+      : null,
+    Array.isArray(product.fitGuidance) && product.fitGuidance.length
+      ? `Fit guidance from page: ${product.fitGuidance.join(" | ")}`
+      : null,
+    product.rufusInsights
+      ? `AI/Rufus insights on page: ${sanitizeText(product.rufusInsights).slice(0, 400)}`
+      : null,
+    product.reviewSummary
+      ? `Review highlights: ${sanitizeText(product.reviewSummary).slice(0, 400)}`
+      : null
+  ].filter(Boolean).join("\n");
+
+  const schemaExample = JSON.stringify({
+    return_probability: "low|moderate|high",
+    accidental_order_probability: "low|moderate|high",
+    primary_reason: "size_mismatch|duplicate_order|unfamiliar_brand|unusual_variant|price_outlier|none",
+    warnings: ["up to 3 short strings, each under 80 chars"],
+    recommended_action: "keep|review_size|compare_with_past_purchase|confirm_order|remove_duplicate|switch_variant",
+    sustainability_message: "one sentence under 100 chars"
+  });
+
+  const prompt = [
+    "You are a purchase assistant helping a shopper avoid bad purchases before they happen.",
+    "Analyze whether this Amazon product is likely to be returned or accidentally ordered,",
+    "based on the product details and the user's purchase history.",
+    "",
+    "PRODUCT BEING VIEWED:",
+    productLines,
+    "",
+    "USER PURCHASE HISTORY:",
+    profileSection,
+    "",
+    "Reasoning rules:",
+    "1. If fit guidance says 'runs small' or 'runs large', weigh that heavily in return risk.",
+    "2. If selected size differs from the user's typical size for this category, flag it.",
+    "3. If a very similar product appears in repeat purchase patterns recently, flag possible duplicate.",
+    "4. Repeat consumable purchases are not accidental — do not flag them as such.",
+    "5. Unfamiliar brand or unusual variant can modestly increase return risk.",
+    "6. Keep warnings specific and practical. Maximum 3 warnings. Each warning must be under 80 characters.",
+    "7. If no significant risk is detected, return low probabilities and empty warnings.",
+    "",
+    "Return ONLY valid JSON matching this exact schema (no markdown, no explanation):",
+    schemaExample
+  ].join("\n");
+
+  return requestGeminiJson(prompt).then((raw) => {
+    const validProbabilities = new Set(["low", "moderate", "high"]);
+    const validActions       = new Set(["keep", "review_size", "compare_with_past_purchase", "confirm_order", "remove_duplicate", "switch_variant"]);
+    const validReasons       = new Set(["size_mismatch", "duplicate_order", "unfamiliar_brand", "unusual_variant", "price_outlier", "none"]);
+
+    return {
+      return_probability:           validProbabilities.has(raw.return_probability)           ? raw.return_probability           : "low",
+      accidental_order_probability: validProbabilities.has(raw.accidental_order_probability) ? raw.accidental_order_probability : "low",
+      primary_reason:               validReasons.has(raw.primary_reason)                     ? raw.primary_reason               : "none",
+      warnings:                     Array.isArray(raw.warnings) ? raw.warnings.filter(w => typeof w === "string" && w.trim()).slice(0, 3) : [],
+      recommended_action:           validActions.has(raw.recommended_action)                  ? raw.recommended_action           : "keep",
+      sustainability_message:       typeof raw.sustainability_message === "string"             ? raw.sustainability_message.trim() : ""
+    };
+  });
 }
 
 function callGeminiEcoRecommendation(profile, ecoStats) {
