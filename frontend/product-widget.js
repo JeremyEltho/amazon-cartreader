@@ -671,53 +671,45 @@
       return;
     }
 
-    const warnings = buildVisibleWarnings(productPage, finalRisk).slice(0, 3);
-    const recommendation = actionLabel(finalRisk.recommended_action);
     const riskTone = finalRisk.return_probability >= 0.7
       ? "high"
       : finalRisk.return_probability >= 0.45
         ? "moderate"
         : "low";
-    const fitLine = productPage.fitGuidance && productPage.fitGuidance.length
-      ? productPage.fitGuidance[0]
+
+    // Pick one body line: Gemini explanation first, fall back to fit guidance.
+    const explanation = sanitizeWidgetText(finalRisk.explanation || finalRisk.summary_text);
+    const fitSnippet = productPage.fitGuidance && productPage.fitGuidance.length
+      ? sanitizeWidgetText(productPage.fitGuidance[0])
       : "";
+    // Only show fit snippet separately if it adds new info not already in explanation.
+    const showFitLine = fitSnippet && !explanation.toLowerCase().includes(fitSnippet.toLowerCase().slice(0, 24));
+    const bodyLine = explanation || fitSnippet;
+
+    // Suggestion only for non-trivial actions.
+    const action = finalRisk.recommended_action;
+    const showSuggestion = action && action !== "keep" && action !== "confirm_order";
+    const suggestionText = showSuggestion ? actionLabel(action) : "";
 
     root.className = `ecocart-product-widget ecocart-product-widget--${riskTone}`;
     root.innerHTML = `
       <div class="ecocart-product-widget__header">
-        <span class="ecocart-product-widget__brand">EcoCart</span>
-        <span class="ecocart-product-widget__pill ecocart-product-widget__pill--${riskTone}">Return Risk: ${riskLabel(finalRisk.return_probability)}</span>
+        <span class="ecocart-product-widget__brand">🌿 EcoCart</span>
+        <span class="ecocart-product-widget__pill ecocart-product-widget__pill--${riskTone}">${riskIcon(riskTone)} ${riskLabel(finalRisk.return_probability)} return risk</span>
       </div>
-      ${fitLine ? `<p class="ecocart-product-widget__fit">${escapeHtml(`Fit Warning: ${fitLine}`)}</p>` : ""}
-      ${warnings.length ? `<ul class="ecocart-product-widget__warnings">${warnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join("")}</ul>` : ""}
-      <p class="ecocart-product-widget__suggestion"><strong>Suggestion:</strong> ${escapeHtml(recommendation)}</p>
+      ${bodyLine ? `<p class="ecocart-product-widget__body">${escapeHtml(bodyLine)}</p>` : ""}
+      ${showFitLine ? `<p class="ecocart-product-widget__fit">📏 ${escapeHtml(fitSnippet)}</p>` : ""}
+      ${suggestionText ? `<p class="ecocart-product-widget__suggestion">${escapeHtml(suggestionText)}</p>` : ""}
       ${finalRisk.sustainability_message ? `<p class="ecocart-product-widget__note">${escapeHtml(finalRisk.sustainability_message)}</p>` : ""}
     `;
   }
 
-  function buildVisibleWarnings(productPage, finalRisk) {
-    const warnings = [];
+  function sanitizeWidgetText(value) {
+    return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  }
 
-    for (const warning of finalRisk.warning_messages || []) {
-      if (warning && !warnings.includes(warning)) {
-        warnings.push(warning);
-      }
-    }
-
-    if (
-      warnings.length < 3
-      && productPage.fitGuidance
-      && productPage.fitGuidance.length
-      && !warnings.includes(productPage.fitGuidance[0])
-    ) {
-      warnings.push(productPage.fitGuidance[0]);
-    }
-
-    if (warnings.length < 3 && finalRisk.explanation) {
-      warnings.push(finalRisk.explanation);
-    }
-
-    return warnings.slice(0, 3);
+  function riskIcon(tone) {
+    return tone === "high" ? "⚠" : tone === "moderate" ? "◑" : "✓";
   }
 
   function riskLabel(probability) {
@@ -754,28 +746,30 @@
       #${ROOT_ID} {
         box-sizing: border-box;
         width: 100%;
-        margin: 12px 0 0;
-        border-radius: 14px;
-        border: 1px solid #d5d9d9;
-        background: linear-gradient(180deg, #f8fcf8 0%, #ffffff 100%);
-        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
-        padding: 12px;
+        margin: 10px 0 0;
+        border-radius: 10px;
+        border: 1.5px solid #d1fae5;
+        background: #f0fdf4;
+        padding: 10px 12px;
         font-family: "Amazon Ember", Arial, sans-serif;
-        color: #0f1111;
+        font-size: 13px;
+        color: #111827;
       }
 
       #${ROOT_ID}.ecocart-product-widget--high {
-        border-color: #d65252;
-        background: linear-gradient(180deg, #fff6f6 0%, #ffffff 100%);
+        border-color: #fca5a5;
+        background: #fff5f5;
       }
 
       #${ROOT_ID}.ecocart-product-widget--moderate {
-        border-color: #f0b44c;
-        background: linear-gradient(180deg, #fffaf2 0%, #ffffff 100%);
+        border-color: #fcd34d;
+        background: #fffbeb;
       }
 
-      #${ROOT_ID}.ecocart-product-widget--error {
-        border-color: #c45500;
+      #${ROOT_ID}.ecocart-product-widget--error,
+      #${ROOT_ID}.ecocart-product-widget--muted {
+        border-color: #e5e7eb;
+        background: #f9fafb;
       }
 
       #${ROOT_ID} .ecocart-product-widget__header {
@@ -786,68 +780,78 @@
       }
 
       #${ROOT_ID} .ecocart-product-widget__brand {
-        font-size: 13px;
+        font-size: 12px;
         font-weight: 700;
-        color: #146c43;
+        color: #059669;
+        letter-spacing: 0.01em;
       }
 
       #${ROOT_ID} .ecocart-product-widget__status {
-        font-size: 12px;
-        color: #565959;
+        font-size: 11px;
+        color: #6b7280;
       }
 
       #${ROOT_ID} .ecocart-product-widget__pill {
-        border-radius: 999px;
-        padding: 3px 8px;
-        font-size: 12px;
+        border-radius: 6px;
+        padding: 2px 8px;
+        font-size: 11px;
         font-weight: 700;
-        background: #eef3f3;
+        background: #e5e7eb;
         color: #374151;
         white-space: nowrap;
+        letter-spacing: 0.02em;
+        text-transform: uppercase;
       }
 
       #${ROOT_ID} .ecocart-product-widget__pill--low {
-        background: #e8f5e9;
-        color: #1b5e20;
+        background: #d1fae5;
+        color: #065f46;
       }
 
       #${ROOT_ID} .ecocart-product-widget__pill--moderate {
-        background: #fff3cd;
-        color: #8a4b08;
+        background: #fef3c7;
+        color: #92400e;
       }
 
       #${ROOT_ID} .ecocart-product-widget__pill--high {
-        background: #fde8e8;
-        color: #b42318;
+        background: #fee2e2;
+        color: #991b1b;
       }
 
-      #${ROOT_ID} .ecocart-product-widget__copy,
-      #${ROOT_ID} .ecocart-product-widget__fit,
-      #${ROOT_ID} .ecocart-product-widget__suggestion,
-      #${ROOT_ID} .ecocart-product-widget__note {
-        margin: 8px 0 0;
+      #${ROOT_ID} .ecocart-product-widget__body {
+        margin: 7px 0 0;
         font-size: 12px;
-        line-height: 1.45;
+        line-height: 1.5;
+        color: #1f2937;
       }
 
       #${ROOT_ID} .ecocart-product-widget__fit {
-        color: #8a4b08;
-        font-weight: 600;
-      }
-
-      #${ROOT_ID} .ecocart-product-widget__warnings {
-        margin: 8px 0 0;
-        padding-left: 18px;
-      }
-
-      #${ROOT_ID} .ecocart-product-widget__warnings li {
-        margin-top: 4px;
+        margin: 5px 0 0;
         font-size: 12px;
+        line-height: 1.4;
+        color: #92400e;
+      }
+
+      #${ROOT_ID} .ecocart-product-widget__suggestion {
+        margin: 6px 0 0;
+        font-size: 12px;
+        font-weight: 600;
+        color: #1d4ed8;
         line-height: 1.4;
       }
 
       #${ROOT_ID} .ecocart-product-widget__note {
-        color: #146c43;
+        margin: 5px 0 0;
+        font-size: 11px;
+        color: #6b7280;
+        line-height: 1.4;
+      }
+
+      #${ROOT_ID} .ecocart-product-widget__copy {
+        margin: 7px 0 0;
+        font-size: 12px;
+        color: #6b7280;
+        line-height: 1.4;
       }
     `;
 
