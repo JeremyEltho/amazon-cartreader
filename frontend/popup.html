@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>EcoCart</title>
+    <link rel="stylesheet" href="popup.css">
+  </head>
+  <body>
+    <main class="popup">
+
+      <!-- Header -->
+      <header class="header">
+        <div class="header__brand">
+          <span class="header__leaf">🌿</span>
+          <h1 class="header__title">EcoCart</h1>
+        </div>
+        <p class="header__sub">Amazon sustainability tracker</p>
+      </header>
+
+      <!-- Profile / Onboarding section -->
+      <section class="section">
+
+        <!-- Not connected: prompt to scan -->
+        <div id="onboard-panel">
+          <p id="state-badge" class="state-badge state-badge--idle">no profile yet</p>
+          <p id="state-detail" class="state-detail">Scan your Amazon order history to see your environmental impact.</p>
+          <a id="orders-link" class="btn btn--primary" href="https://www.amazon.com/your-orders/orders" target="_blank" rel="noreferrer" hidden>Open Amazon Orders →</a>
+        </div>
+
+        <!-- On orders page: scan buttons -->
+        <div id="scraper-panel" hidden>
+          <p id="scraper-status" class="scraper-status"></p>
+          <div class="btn-group">
+            <button id="scrape-all-btn" class="btn btn--primary" type="button">Scan all order pages</button>
+            <button id="scrape-page-btn" class="btn btn--secondary" type="button">Scan this page</button>
+          </div>
+          <p id="scraper-count" class="scraper-count" hidden></p>
+          <button id="build-btn" class="btn btn--primary" type="button" hidden>Build eco profile</button>
+          <button id="clear-btn" class="link-btn" type="button" hidden>Clear collected orders</button>
+        </div>
+
+        <!-- Profile ready: eco impact summary -->
+        <div id="profile-panel" hidden>
+          <div class="profile-meta">
+            <span id="profile-orders" class="profile-meta__value">-</span>
+            <span class="profile-meta__label">orders scanned</span>
+            <span class="profile-meta__sep">·</span>
+            <span id="profile-updated" class="profile-meta__label">-</span>
+          </div>
+
+          <div class="eco-summary">
+            <div class="eco-summary__item">
+              <p class="eco-summary__value" id="eco-co2">-</p>
+              <p class="eco-summary__label">est. lifetime CO₂e</p>
+            </div>
+            <div class="eco-summary__item">
+              <p class="eco-summary__value" id="eco-waste">-</p>
+              <p class="eco-summary__label">return waste (lbs)</p>
+            </div>
+          </div>
+
+          <!-- Gemini AI recommendation -->
+          <div id="ai-rec-panel" class="ai-rec" hidden>
+            <p class="ai-rec__label">AI Recommendation</p>
+            <p id="ai-rec-text" class="ai-rec__text"></p>
+            <ul id="ai-tips-list" class="ai-tips"></ul>
+          </div>
+          <p id="ai-rec-loading" class="state-detail" hidden>Analyzing your profile with Gemini…</p>
+          <p id="profile-sync-status" class="state-detail" hidden></p>
+
+          <button id="rescan-btn" class="link-btn" type="button">Rescan orders</button>
+        </div>
+
+      </section>
+
+      <!-- Cart section — only shown on cart pages -->
+      <section id="cart-section" class="section section--cart" hidden>
+        <div class="cart-header">
+          <h2 class="cart-header__title">Cart</h2>
+          <span id="eco-grade-badge" class="eco-grade hidden"></span>
+        </div>
+
+        <p id="cart-status" class="state-detail"></p>
+
+        <div id="eco-cart-warnings" class="eco-warnings" hidden>
+          <ul id="eco-warnings-list" class="eco-warnings__list"></ul>
+          <p id="eco-tip" class="eco-tip"></p>
+        </div>
+
+        <ul id="cart-items" class="cart-items" hidden></ul>
+      </section>
+
+    </main>
+
+    <script src="eco-engine.js"></script>
+    <script src="order-profile.js"></script>
+    <script src="return-risk-engine.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

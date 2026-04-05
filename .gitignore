@@ -1,0 +1,9 @@
+backend/imported-orders.json
+backend/amazon-cart-reader.sqlite
+backend/amazon-cart-reader.sqlite-shm
+backend/amazon-cart-reader.sqlite-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.env
+.claude/settings.local.json
