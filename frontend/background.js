@@ -43,6 +43,56 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  // Gemini product-page analysis — routed through the service worker so the
+  // fetch is not subject to the host page's Content-Security-Policy.
+  if (message.type === "geminiProductAnalysis") {
+    const prompt  = message.prompt  || "";
+    const apiKey  = message.apiKey  || "";
+
+    if (!prompt || !apiKey) {
+      sendResponse({ success: false, error: "Missing prompt or apiKey." });
+      return false;
+    }
+
+    const GEMINI_MODEL = "gemini-2.0-flash-lite";
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.2, maxOutputTokens: 500 }
+      })
+    })
+      .then((res) => {
+        if (!res.ok) {
+          return res.json().then((body) => {
+            const msg = body && body.error && body.error.message ? body.error.message : `HTTP ${res.status}`;
+            throw new Error(msg);
+          }).catch(() => { throw new Error(`HTTP ${res.status}`); });
+        }
+        return res.json();
+      })
+      .then((data) => {
+        const text = (
+          data.candidates &&
+          data.candidates[0] &&
+          data.candidates[0].content &&
+          data.candidates[0].content.parts &&
+          data.candidates[0].content.parts[0] &&
+          data.candidates[0].content.parts[0].text
+        ) || "";
+        const clean = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```\s*$/i, "").trim();
+        sendResponse({ success: true, text: clean });
+      })
+      .catch((err) => {
+        sendResponse({ success: false, error: err.message || "Gemini fetch failed." });
+      });
+
+    return true; // keep message channel open for async response
+  }
+
   return false;
 });
 

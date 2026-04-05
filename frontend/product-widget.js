@@ -6,9 +6,6 @@
   const WIDGET_ID      = "ecocart-product-widget";
   const STYLE_ID       = "ecocart-product-widget-style";
   const DEBOUNCE_MS    = 800;
-  const GEMINI_MODEL   = "gemini-2.0-flash-lite";
-  const GEMINI_DIRECT_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
-
   const BACKEND_ENDPOINTS = [
     "http://localhost:3000/api/product-page-analysis",
     "http://127.0.0.1:3000/api/product-page-analysis",
@@ -365,7 +362,10 @@
     ].join("\n");
   }
 
-  // ── Gemini call — direct ──────────────────────────────────────────────────
+  // ── Gemini call — via background service worker ───────────────────────────
+  // Content scripts on Amazon pages can be blocked by the page's CSP when
+  // making direct external fetch calls. Routing through the background service
+  // worker avoids this — the SW has no such restrictions.
 
   async function callGeminiDirect(product, profile) {
     const stored = await chrome.storage.local.get("geminiApiKey");
@@ -373,23 +373,27 @@
     if (!apiKey) throw new Error("no-key");
 
     const prompt = buildPrompt(product, profile);
-    const response = await fetch(
-      `${GEMINI_DIRECT_URL}?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.2, maxOutputTokens: 400 }
-        })
-      }
-    );
 
-    if (!response.ok) throw new Error(`Gemini API error ${response.status}`);
-    const data  = await response.json();
-    const text  = (data.candidates?.[0]?.content?.parts?.[0]?.text || "");
-    const clean = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```\s*$/i, "").trim();
-    return normalizeAnalysis(JSON.parse(clean));
+    return new Promise((resolve, reject) => {
+      chrome.runtime.sendMessage(
+        { type: "geminiProductAnalysis", prompt, apiKey },
+        (response) => {
+          if (chrome.runtime.lastError) {
+            reject(new Error(chrome.runtime.lastError.message));
+            return;
+          }
+          if (!response || !response.success) {
+            reject(new Error(response ? response.error : "No response from background."));
+            return;
+          }
+          try {
+            resolve(normalizeAnalysis(JSON.parse(response.text)));
+          } catch (parseErr) {
+            reject(new Error(`Response parse error: ${parseErr.message}`));
+          }
+        }
+      );
+    });
   }
 
   // ── Gemini call — via backend ─────────────────────────────────────────────
