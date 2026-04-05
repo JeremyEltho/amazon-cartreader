@@ -558,6 +558,12 @@
         "10. Map apparel items to the closest size category in user_profile.topSizesByCategory, such as shirts, pants, or outerwear, when comparing sizes",
         "11. If the usual size and selected size are far apart and the page also says runs large or size down, that should usually produce at least moderate return risk",
         "12. If user_profile.possibleDuplicates shows an exact recent non-consumable duplicate, accidental_order_probability should usually be at least 0.65 unless the page data suggests an intentional variant change",
+        "Size-based risk rules (apply strictly):",
+        "- If user has a known usual size for this category and the selected size matches → low risk from size",
+        "- If selected size differs slightly (e.g. 9 vs 9.5, S vs M, 32x30 vs 32x32) → moderate risk, tag size_mismatch",
+        "- If selected size differs significantly (e.g. 9 vs 12, S vs XL, 32x30 vs 36x32) → high risk, tag size_mismatch",
+        "- If page says runs large or runs small and the user has not accounted for that → increase risk by one level",
+        "- If no size information is available for this item type, do not penalize for size",
         "Input JSON:",
         JSON.stringify(payload),
         "Return only valid JSON in this exact schema:",
@@ -1412,7 +1418,7 @@
   }
 
   function buildGeminiResponseSchema(payload) {
-    return payload && payload.product_page ? null : CART_RESPONSE_SCHEMA;
+    return CART_RESPONSE_SCHEMA;
   }
 
   function inferLegacyCartTags(primaryReason, explanation) {

@@ -884,18 +884,21 @@ function callGeminiReturnRisk(inputPayload, apiKey) {
       "10. Map apparel items to the closest size category in user_profile.topSizesByCategory, such as shirts, pants, or outerwear, when comparing sizes",
       "11. If the usual size and selected size are far apart and the page also says runs large or size down, that should usually produce at least moderate return risk",
       "12. If user_profile.possibleDuplicates shows an exact recent non-consumable duplicate, accidental_order_probability should usually be at least 0.65 unless the page data suggests an intentional variant change",
+      "Size-based risk rules (apply strictly):",
+      "- If user has a known usual size for this category and the selected size matches → low risk from size",
+      "- If selected size differs slightly (e.g. 9 vs 9.5, S vs M) → moderate risk, tag size_mismatch",
+      "- If selected size differs significantly (e.g. 9 vs 12, S vs XL, 32x30 vs 36x32) → high risk, tag size_mismatch",
+      "- If page says runs large or runs small and the user has not accounted for that → increase risk by one level",
+      "- If no size information is available for this item type, do not penalize for size",
       "Input JSON:",
       JSON.stringify(inputPayload),
-      "warning_messages should contain up to 3 short, actionable strings. Use [] when there is nothing actionable.",
       "Return only valid JSON in this exact schema:",
       JSON.stringify({
-        return_probability: 0,
-        accidental_order_probability: 0,
-        primary_reason: "size_mismatch|fit_guidance_conflict|duplicate_order|unfamiliar_brand|unusual_variant|quality_risk|none",
-        explanation: "",
-        recommended_action: "keep|review_size|compare_with_past_purchase|confirm_order|remove_duplicate|switch_variant",
-        warning_messages: [],
-        sustainability_message: ""
+        risk_level: "low | moderate | high",
+        tags: ["size_mismatch", "repeat_purchase", "unusual_variant", "duplicate_order"],
+        summary: "one short sentence explaining the main insight",
+        action: "one short suggestion",
+        sustainability: "one short sentence about environmental impact"
       })
     ].join("\n")
     : [
@@ -939,7 +942,7 @@ function callGeminiReturnRisk(inputPayload, apiKey) {
         sustainability: "one short sentence about impact"
       })
     ].join("\n");
-  const responseSchema = isProductPage ? null : CART_REASONING_RESPONSE_SCHEMA;
+  const responseSchema = CART_ITEM_SCHEMA;
 
   return requestGeminiJson(prompt, apiKey, responseSchema).then((result) => ({
     reasoning: normalizeReturnRiskReasoning(result.json),
