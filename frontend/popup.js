@@ -24,6 +24,9 @@ const aiTipsListEl       = document.getElementById("ai-tips-list");
 const aiRecLoadingEl     = document.getElementById("ai-rec-loading");
 const profileSyncStatusEl = document.getElementById("profile-sync-status");
 const rescanBtnEl        = document.getElementById("rescan-btn");
+const geminiKeyInputEl   = document.getElementById("gemini-api-key-input");
+const geminiKeySaveBtnEl = document.getElementById("gemini-api-key-save");
+const geminiKeyStatusEl  = document.getElementById("gemini-api-key-status");
 const cartSectionEl      = document.getElementById("cart-section");
 const ecoGradeBadgeEl    = document.getElementById("eco-grade-badge");
 const cartStatusEl       = document.getElementById("cart-status");
@@ -64,9 +67,16 @@ async function init() {
   buildBtnEl.addEventListener("click", handleBuild);
   clearBtnEl.addEventListener("click", handleClear);
   rescanBtnEl.addEventListener("click", handleRescan);
+  geminiKeySaveBtnEl.addEventListener("click", handleSaveGeminiKey);
   chrome.runtime.onMessage.addListener(handleRuntimeMessage);
 
-  const stored = await chrome.storage.local.get(Object.values(STORAGE_KEYS));
+  const stored = await chrome.storage.local.get([...Object.values(STORAGE_KEYS), "geminiApiKey"]);
+
+  const storedKey = stored["geminiApiKey"];
+  if (storedKey && geminiKeyInputEl) {
+    geminiKeyInputEl.value = storedKey;
+    showGeminiKeyStatus("Key saved.", true);
+  }
 
   currentPreferredSize = normalizeSize(stored[STORAGE_KEYS.preferredShoeSize]) || DEFAULT_SHOE_SIZE;
   currentScrapedOrders = Array.isArray(stored[STORAGE_KEYS.scrapedOrdersBuffer])
@@ -394,6 +404,23 @@ async function handleClear() {
   scraperStatusEl.textContent = "Cleared.";
   const tab = await getActiveTab();
   render(tab);
+}
+
+async function handleSaveGeminiKey() {
+  const key = (geminiKeyInputEl.value || "").trim();
+  if (!key) {
+    showGeminiKeyStatus("Enter a key first.", false);
+    return;
+  }
+  await chrome.storage.local.set({ geminiApiKey: key });
+  showGeminiKeyStatus("Saved.", true);
+}
+
+function showGeminiKeyStatus(message, ok) {
+  geminiKeyStatusEl.textContent = message;
+  geminiKeyStatusEl.style.color = ok ? "#059669" : "#dc2626";
+  geminiKeyStatusEl.hidden = false;
+  setTimeout(() => { geminiKeyStatusEl.hidden = true; }, 3000);
 }
 
 async function handleRescan() {
