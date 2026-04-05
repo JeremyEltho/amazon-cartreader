@@ -821,6 +821,10 @@
 
       /* risk badge pill */
       #${ROOT_ID} .ecocart-product-widget__pill {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
         border-radius: 99px;
         padding: 2px 9px;
         font-size: 11px;

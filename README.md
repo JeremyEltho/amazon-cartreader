@@ -1,71 +1,151 @@
-# Amazon Cart Reader
+# IntentCart
 
-Chrome Manifest V3 extension that scrapes Amazon order history, builds a local preference profile using Gemini Flash, and inspects the currently open Amazon cart page.
+A Chrome Manifest V3 extension that turns your Amazon order history into a personal sustainability tracker. It scrapes your past orders, builds an eco + preference profile with Gemini AI, grades your active cart on environmental impact, and flags return-risk items before you check out.
 
-## Structure
+---
+
+## What it does
+
+### 1. Order history scraping
+Navigate to your Amazon orders page and the extension injects a scraper panel into its popup. You can scan a single page or automatically paginate through all order pages. Orders are collected in memory, then saved to a local SQLite database via the backend.
+
+### 2. Eco + preference profile
+Once orders are collected, the **Build eco profile** button sends them through a two-stage pipeline:
+
+- **Rule-based parser** (`order-profile.js`) extracts top categories, brands, colors, sizes (shoes, shirts, pants, outerwear), flavors, and scents from product titles.
+- **Gemini Flash** (`/api/ai-preference-profile`) re-analyzes the same orders and merges results, with the AI layer taking precedence where it has higher-confidence extractions.
+- The merged profile is stored in `chrome.storage.local` and backed up to SQLite.
+
+You can also fill in sizing gaps manually via a **preference hints form** in the popup; hints are pre-filled from any order-history data already extracted.
+
+### 3. Lifetime eco stats
+`eco-engine.js` computes aggregate sustainability metrics over your full order history:
+
+| Metric | How it's computed |
+|---|---|
+| Lifetime CO₂e | Per-item kg CO₂ by category × quantity, summed across all orders |
+| Return waste (lbs) | Estimated landfill weight per returned item by category |
+| Return shipping CO₂ | 0.5 kg CO₂e per returned item |
+| Return rate by category | Used to flag cart items with historically high return rates |
+
+Category CO₂ weights are based on lifecycle assessment averages (e.g. electronics 65 kg, shoes 10 kg, apparel 9 kg).
+
+### 4. Cart analysis & eco grade
+When you open the popup on `amazon.com/cart`, the extension reads your cart items and scores the order:
+
+- **Carbon estimate** — CO₂e for each item based on inferred category
+- **Return-risk warning** — flags categories where your personal return rate exceeds 30%
+- **Shipment consolidation** — penalises carts spanning many categories (likely multiple shipments)
+- **Letter grade A–F** with a tailored tip (e.g. "Select No-Rush Shipping", "Verify sizes before buying")
+
+### 5. Return risk engine
+`return-risk-engine.js` calls Gemini (or the backend `/api/return-risk-reasoning` endpoint) to reason about each cart item against your preference profile. It returns:
+
+- **Risk level** — `low | moderate | high`
+- **Primary reason** — `size_mismatch | fit_guidance_conflict | duplicate_order | unfamiliar_brand | unusual_variant | price_outlier | quality_risk | none`
+- **Recommended action** — `keep | review_size | compare_with_past_purchase | confirm_order | remove_duplicate | switch_variant`
+- **Tags** — used to surface inline warnings on each cart item card
+
+### 6. Product page widget
+On any Amazon product detail page, `product-widget.js` injects a small IntentCart panel that:
+
+- Parses fit guidance text from Amazon's own review summary ("runs small", "size down", etc.)
+- Runs the return risk engine against your profile for the specific product
+- Shows a risk badge and actionable recommendation inline on the page
+
+### 7. Shoe size warning modal
+`content.js` watches the cart page for shoe items. If a shoe's size variant doesn't match your stored preferred shoe size, a warning modal appears before you proceed to checkout.
+
+---
+
+## Project structure
 
 ```
 amazon-cartreader/
-├── frontend/   ← Chrome extension (load this folder in Chrome)
+├── frontend/                      ← Chrome extension (load this folder in Chrome)
 │   ├── manifest.json
-│   ├── popup.html / popup.css / popup.js
-│   ├── content.js          (cart parser + shoe-size warning modal)
-│   ├── order-profile.js    (fetch, parse, and profile pipeline)
-│   └── orders-scraper.js   (Amazon order history page scraper)
-├── backend/    ← Local Node.js server
-│   ├── server.js           (SQLite persistence + Gemini API)
+│   ├── popup.html / popup.css / popup.js   (main UI + state machine)
+│   ├── eco-engine.js              (CO₂ + waste stats, cart scoring, Gemini eco tips)
+│   ├── return-risk-engine.js      (per-item return risk via Gemini or backend)
+│   ├── product-widget.js          (injected widget on Amazon product pages)
+│   ├── order-profile.js           (fetch, parse, and preference profile pipeline)
+│   ├── orders-scraper.js          (Amazon order history page scraper)
+│   ├── content.js                 (cart parser + shoe-size warning modal)
+│   └── background.js              (service worker)
+├── backend/                       ← Local Node.js server
+│   ├── server.js                  (SQLite persistence + Gemini API proxy)
 │   └── imported-orders.example.json
 ├── package.json
 └── .gitignore
 ```
 
-## Load in Chrome
+---
+
+## Setup
+
+### Prerequisites
+
+- Node.js ≥ 18
+- A [Gemini API key](https://aistudio.google.com/app/apikey) (free tier is sufficient)
+- Chrome or any Chromium browser
+
+### Load the extension
 
 1. Open `chrome://extensions`.
-2. Enable Developer mode.
+2. Enable **Developer mode** (top-right toggle).
 3. Click **Load unpacked**.
 4. Select the `frontend/` folder.
 
-## Use
+### Start the backend
 
-### Scraper flow (recommended — no files needed)
+```bash
+GEMINI_API_KEY=your-key npm start
+```
 
-1. Run `GEMINI_API_KEY=your-key npm start` to start the backend.
-2. Navigate to `amazon.com/your-orders/orders` in Chrome.
-3. Open the extension popup — a scraper panel appears.
-4. Click **Collect orders from this page**, then paginate and repeat.
-5. Click **Build profile from collected orders** when done.
-6. Gemini extracts your top colors, sizes, flavors, scents, brands, and categories. The profile is stored in `chrome.storage.local` and backed up to the local SQLite database.
+The server starts at `http://localhost:3000`. The extension also tries `127.0.0.1:3000` and ports `3001` as fallbacks.
 
-### Backend file flow (optional — for pre-exported data)
+---
 
-1. Copy `backend/imported-orders.example.json` to `backend/imported-orders.json` and replace with real records.
-2. Run `GEMINI_API_KEY=your-key npm start`.
-3. Open the extension popup and click **Use real order history**.
+## Usage
 
-## Backend
+### Recommended flow (scraper)
 
-`npm start` launches a zero-dependency Node.js server at `http://localhost:3000`.
+1. Start the backend with your Gemini key.
+2. Go to `amazon.com/your-orders/orders` in Chrome.
+3. Open the IntentCart popup — the scraper panel appears.
+4. Click **Scan all order pages** (auto-paginates) or **Scan this page** for a single page.
+5. Click **Build eco profile** when orders are collected.
+6. View your lifetime CO₂e, return waste stats, and Gemini-powered sustainability tips.
+7. Open your Amazon cart to see the eco grade and per-item return risk.
+
+### Optional: pre-exported data
+
+1. Copy `backend/imported-orders.example.json` → `backend/imported-orders.json` and populate with real records.
+2. Start the backend.
+3. The backend serves these orders through `/api/imported-orders`.
+
+---
+
+## Backend API
 
 | Endpoint | Method | Description |
 |---|---|---|
 | `/api/health` | GET | Server status + SQLite stats |
 | `/api/imported-orders` | GET | Serve orders (SQLite → file fallback) |
 | `/api/imported-orders` | POST | Save scraped orders to SQLite |
-| `/api/order-preference-profile` | GET | Retrieve latest profile snapshot from SQLite |
-| `/api/order-preference-profile` | POST | Save profile snapshot to SQLite |
+| `/api/order-preference-profile` | GET | Retrieve latest profile snapshot |
+| `/api/order-preference-profile` | POST | Save profile snapshot |
 | `/api/ai-preference-profile` | GET | Run Gemini on file/SQLite orders |
 | `/api/ai-preference-profile` | POST | Run Gemini on provided order records |
+| `/api/return-risk-reasoning` | POST | Run Gemini return-risk analysis on cart items |
 
-**Gemini API key** — set via environment variable (never committed):
+If `GEMINI_API_KEY` is missing, AI endpoints return `503`; the extension falls back to rule-based parsing and local Gemini calls (using a key stored in `chrome.storage.local`).
 
-```
-GEMINI_API_KEY=your-key npm start
-```
+---
 
-If the key is missing the AI endpoint returns 503; the extension silently falls back to rule-based parsing.
+## Data model
 
-## ImportedOrderItem shape
+### `ImportedOrderItem`
 
 ```ts
 type ImportedOrderItem = {
@@ -84,10 +164,32 @@ type ImportedOrderItem = {
 };
 ```
 
+### Preference profile (stored in `chrome.storage.local`)
+
+```ts
+type PreferenceProfile = {
+  orderCount: number;
+  topCategories: Array<{ value: string; count: number }>;
+  topBrands:     Array<{ value: string; count: number }>;
+  topColors:     Array<{ value: string; count: number }>;
+  topFlavors:    Array<{ value: string; count: number }>;
+  topScents:     Array<{ value: string; count: number }>;
+  sizes: {
+    shoes:     string | null;
+    shirts:    string | null;
+    pants:     string | null;
+    outerwear: string | null;
+  };
+  manualHints?: { ... };   // user-supplied overrides
+  updatedAt: string;       // ISO timestamp
+};
+```
+
+---
+
 ## Notes
 
-- SQLite database is stored at `backend/amazon-cart-reader.sqlite` (git-ignored).
-- `backend/imported-orders.json` is git-ignored; use `imported-orders.example.json` as a reference.
+- The SQLite database is written to `backend/amazon-cart-reader.sqlite` (git-ignored).
+- `backend/imported-orders.json` is git-ignored; use `imported-orders.example.json` as a template.
 - No sample data is returned unless the server is started with `USE_SAMPLE_DATA=true`.
-- The extension tries `localhost:3000` then `127.0.0.1:3000` then port `3001` fallbacks.
-- Preferred shoe size is stored in `chrome.storage.local`; shoe items with a mismatched size trigger a warning modal on the cart page.
+- Gemini API key can be supplied via the `GEMINI_API_KEY` env var (backend proxy) or stored directly in `chrome.storage.local` (used by the extension for direct Gemini calls).
