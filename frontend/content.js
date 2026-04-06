@@ -1,5 +1,6 @@
 (function registerParser() {
   const ALERT_STYLE_ID = "__amazon-cart-reader-style";
+  const CART_ANCHOR_STYLE_ID = "__intentcart-cart-anchor-style";
   const ALERT_ROOT_ID = "__amazon-cart-reader-alert";
   const CART_ALERT_ENGINE_VERSION = "2026-04-05-cart-alert-v4";
   const AUTO_WARNING_SETTLE_MS = 900;
@@ -54,6 +55,7 @@
     bootstrapAutoWarning().catch(() => {
       removeAlert();
     });
+    bootstrapCheckoutNudge().catch(() => {});
   }
 
   function isAmazonCartPage(locationLike) {
@@ -401,9 +403,132 @@
     }
 
     ensureAlertStyles();
+    ensureCheckoutNudgeStyles();
     scheduleAutoWarningRefresh();
     setupMutationObserver();
     setupStorageListener();
+  }
+
+  const CHECKOUT_TOAST_ID = "__intentcart-checkout-toast";
+  let checkoutNudgeBound = false;
+
+  async function bootstrapCheckoutNudge() {
+    if (!isAmazonCartPage(window.location) || checkoutNudgeBound) {
+      return;
+    }
+    checkoutNudgeBound = true;
+    document.addEventListener("click", onCheckoutOrBuyNowClick, true);
+  }
+
+  function ensureCheckoutNudgeStyles() {
+    if (document.getElementById(`${CHECKOUT_TOAST_ID}-style`)) {
+      return;
+    }
+    const style = document.createElement("style");
+    style.id = `${CHECKOUT_TOAST_ID}-style`;
+    style.textContent = `
+      #${CHECKOUT_TOAST_ID} {
+        position: fixed;
+        bottom: 24px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 2147483646;
+        max-width: min(420px, calc(100vw - 32px));
+        border-radius: 12px;
+        border: 1px solid rgba(251, 191, 36, 0.6);
+        background: #fffbeb;
+        box-shadow: 0 8px 28px rgba(120, 53, 15, 0.18);
+        padding: 14px 16px;
+        font-family: -apple-system, BlinkMacSystemFont, Arial, sans-serif;
+        color: #422006;
+      }
+      #${CHECKOUT_TOAST_ID} p { margin: 0 0 10px; font-size: 13px; line-height: 1.45; }
+      #${CHECKOUT_TOAST_ID} .intentcart-checkout-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+      #${CHECKOUT_TOAST_ID} button {
+        border-radius: 8px;
+        border: 0;
+        padding: 8px 14px;
+        font: 600 12px/1.2 inherit;
+        cursor: pointer;
+      }
+      #${CHECKOUT_TOAST_ID} .intentcart-checkout-primary {
+        background: #1b4332;
+        color: #fff;
+      }
+      #${CHECKOUT_TOAST_ID} .intentcart-checkout-secondary {
+        background: #fef3c7;
+        color: #78350f;
+      }
+    `;
+    document.documentElement.appendChild(style);
+  }
+
+  function isCheckoutIntentElement(el) {
+    if (!el) return false;
+    const text = String(el.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+    const label = String(el.getAttribute && el.getAttribute("aria-label") ? el.getAttribute("aria-label") : "").toLowerCase();
+    const id = String(el.id || "").toLowerCase();
+    const name = String(el.name || "").toLowerCase();
+    const href = String(el.href || "").toLowerCase();
+    if (/intentcart-checkout-toast/.test(id)) return false;
+    if (text.includes("proceed to checkout") || text === "checkout" || label.includes("proceed to checkout")) return true;
+    if (text.includes("buy now") || label.includes("buy now")) return true;
+    if (id.includes("buy-now") || id.includes("checkout") || name.includes("checkout")) return true;
+    if (href.includes("checkout") || href.includes("buy-now")) return true;
+    return false;
+  }
+
+  function onCheckoutOrBuyNowClick(event) {
+    if (window.__intentCartBypassCheckout) return;
+    if (!window.__intentCartHasModeratePlusRisk) return;
+    let target = event.target && event.target.closest
+      ? event.target.closest("a, button, input[type='submit'], input[type='button']")
+      : null;
+    if (!target) {
+      const inner = event.target && event.target.closest
+        ? event.target.closest(".a-button-inner, .a-button")
+        : null;
+      if (inner) {
+        target = inner.querySelector("button, input[type='submit'], input[type='button'], a[href]");
+      }
+    }
+    if (!target) return;
+    if (document.getElementById(ALERT_ROOT_ID) && target.closest(`#${ALERT_ROOT_ID}`)) return;
+    if (!isCheckoutIntentElement(target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    showCheckoutNudge(target);
+  }
+
+  function showCheckoutNudge(originalTarget) {
+    let root = document.getElementById(CHECKOUT_TOAST_ID);
+    if (root) root.remove();
+    root = document.createElement("div");
+    root.id = CHECKOUT_TOAST_ID;
+    root.setAttribute("role", "dialog");
+    root.setAttribute("aria-live", "polite");
+    root.innerHTML = `
+      <p>Moderate or higher return risk in your cart — still proceed?</p>
+      <div class="intentcart-checkout-actions">
+        <button type="button" class="intentcart-checkout-secondary" data-action="review">Review cart</button>
+        <button type="button" class="intentcart-checkout-primary" data-action="continue">Continue</button>
+      </div>
+    `;
+    document.body.appendChild(root);
+
+    root.querySelector('[data-action="review"]').addEventListener("click", () => {
+      root.remove();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+    root.querySelector('[data-action="continue"]').addEventListener("click", () => {
+      root.remove();
+      window.__intentCartBypassCheckout = true;
+      window.setTimeout(() => {
+        const t = originalTarget;
+        if (t && typeof t.click === "function") t.click();
+        window.__intentCartBypassCheckout = false;
+      }, 0);
+    });
   }
 
   function setupMutationObserver() {
@@ -469,12 +594,16 @@
 
     if (!parseResult.success || !parseResult.data) {
       runtime.lastAnalysisKey = "";
+      window.__intentCartHasModeratePlusRisk = false;
+      removeCartAnchorChips();
       removeAlert();
       return;
     }
 
     if (!window.ReturnRiskEngine || typeof window.ReturnRiskEngine.analyzeCartItems !== "function") {
       runtime.lastAnalysisKey = "";
+      window.__intentCartHasModeratePlusRisk = false;
+      removeCartAnchorChips();
       removeAlert();
       return;
     }
@@ -484,6 +613,8 @@
 
     if (!analysisKey) {
       runtime.lastAnalysisKey = "";
+      window.__intentCartHasModeratePlusRisk = false;
+      removeCartAnchorChips();
       removeAlert();
       return;
     }
@@ -505,6 +636,10 @@
     runtime.pendingRefresh = false;
     runtime.inFlightAnalysisKey = analysisKey;
     try {
+      if (window.IntentCartImpact && typeof window.IntentCartImpact.beforeAnalyzed === "function") {
+        await window.IntentCartImpact.beforeAnalyzed(parseResult.data.items, profileForAnalysis);
+      }
+
       const analyses = await window.ReturnRiskEngine.analyzeCartItems(parseResult.data.items, profileForAnalysis, {});
 
       if (runId !== runtime.runId) {
@@ -512,6 +647,20 @@
       }
 
       runtime.lastAnalysisKey = analysisKey;
+
+      if (window.IntentCartImpact && typeof window.IntentCartImpact.afterAnalyzed === "function") {
+        const prevIk = runtime.lastImpactAnalysisKey || "";
+        await window.IntentCartImpact.afterAnalyzed(
+          parseResult.data.items,
+          analyses,
+          profileForAnalysis,
+          analysisKey,
+          prevIk
+        );
+        runtime.lastImpactAnalysisKey = analysisKey;
+        window.IntentCartImpact.updateCheckoutRiskFlag(analyses);
+      }
+      renderCartAnchorChips(parseResult.data.items, analyses, profileForAnalysis);
       const warningItems = parseResult.data.items
         .map((item, index) => evaluateGeminiSizeAlert(item, analyses[index]))
         .filter((item) => item.warningText);
@@ -765,6 +914,7 @@
         refreshTimer: 0,
         lastMutationAt: 0,
         lastAnalysisKey: "",
+        lastImpactAnalysisKey: "",
         inFlightAnalysisKey: "",
         pendingRefresh: false,
         runId: 0
@@ -807,6 +957,107 @@
     }
 
     return window.__amazonCartReaderAlertState;
+  }
+
+  function removeCartAnchorChips() {
+    document.querySelectorAll(".intentcart-cart-anchor").forEach((node) => node.remove());
+  }
+
+  function ensureCartAnchorStyles() {
+    if (document.getElementById(CART_ANCHOR_STYLE_ID)) {
+      return;
+    }
+
+    const style = document.createElement("style");
+    style.id = CART_ANCHOR_STYLE_ID;
+    style.textContent = `
+      .intentcart-cart-anchor {
+        margin: 4px 0 6px;
+        padding: 4px 8px;
+        border-radius: 8px;
+        background: #ecfdf5;
+        border: 1px solid #a7f3d0;
+        font-size: 11px;
+        line-height: 1.35;
+        color: #14532d;
+        font-family: -apple-system, BlinkMacSystemFont, Arial, sans-serif;
+      }
+    `;
+    document.documentElement.appendChild(style);
+  }
+
+  function cartRowModeratePlus(finalRisk) {
+    if (!finalRisk) return false;
+    const rl = String(finalRisk.risk_level || "").toLowerCase();
+    if (rl === "moderate" || rl === "high") return true;
+    return Number(finalRisk.return_probability || 0) >= 0.45;
+  }
+
+  function formatCartAnchorHintForCartRow(item, profile) {
+    if (!profile || typeof profile !== "object") return "";
+    const asin = String(item && item.asin ? item.asin : "").trim().toUpperCase();
+    const patterns = Array.isArray(profile.repeatPurchasePatterns) ? profile.repeatPurchasePatterns : [];
+    for (const p of patterns) {
+      const sig = String(p && p.signature ? p.signature : "").toUpperCase();
+      const tit = String(p && p.title ? p.title : "").trim();
+      if (asin && sig && sig.includes(asin)) {
+        return "You bought this item or a close variant before.";
+      }
+      if (tit && item.title && item.title.includes(tit.slice(0, Math.min(24, tit.length)))) {
+        return "You bought a similar title before.";
+      }
+    }
+    const blob = `${item && item.title ? item.title : ""} ${item && item.variationText ? item.variationText : ""}`;
+    const t = blob.toLowerCase();
+    const sizes = profile.topSizesByCategory || {};
+    if (/\b(shoe|sneaker|boot|boots|sandal|sandals)\b/i.test(t) && sizes.shoes && sizes.shoes[0] && sizes.shoes[0].value) {
+      return `You usually buy size ${sizes.shoes[0].value} (shoes).`;
+    }
+    if (/\b(shirt|tee|t-shirt|hoodie|polo|top|crewneck)\b/i.test(t) && sizes.shirts && sizes.shirts[0] && sizes.shirts[0].value) {
+      return `You usually buy shirt size ${sizes.shirts[0].value}.`;
+    }
+    const colors = profile.topColors || [];
+    if (colors[0] && colors[0].value) {
+      return `You often buy ${colors[0].value} in apparel or tops.`;
+    }
+    return "";
+  }
+
+  function renderCartAnchorChips(items, analyses, profile) {
+    removeCartAnchorChips();
+    if (!Array.isArray(items) || !items.length || !profile) {
+      return;
+    }
+
+    ensureCartAnchorStyles();
+    const containers = collectItemContainers();
+    const n = Math.min(containers.length, items.length);
+
+    for (let i = 0; i < n; i++) {
+      const analysis = analyses[i];
+      const finalRisk = analysis && analysis.final ? analysis.final : null;
+      if (!cartRowModeratePlus(finalRisk)) {
+        continue;
+      }
+
+      const hint = formatCartAnchorHintForCartRow(items[i], profile);
+      if (!hint) {
+        continue;
+      }
+
+      const box = document.createElement("div");
+      box.className = "intentcart-cart-anchor";
+      box.setAttribute("role", "note");
+      box.textContent = hint;
+      const container = containers[i];
+      const titleEl = container.querySelector(".sc-product-title");
+
+      if (titleEl && titleEl.parentElement) {
+        titleEl.parentElement.insertAdjacentElement("afterend", box);
+      } else {
+        container.insertBefore(box, container.firstChild);
+      }
+    }
   }
 
   function renderAlert(warningItems, signature) {
@@ -869,6 +1120,9 @@
     dismissButton.addEventListener("click", () => {
       const alertState = getAlertState();
       alertState.dismissedSignature = signature;
+      if (window.IntentCartImpact && typeof window.IntentCartImpact.recordDismiss === "function") {
+        window.IntentCartImpact.recordDismiss();
+      }
       removeAlert();
     });
     actions.appendChild(dismissButton);

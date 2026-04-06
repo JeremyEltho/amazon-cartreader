@@ -947,6 +947,7 @@ function callGeminiReturnRisk(inputPayload, apiKey) {
       "- Reserve high risk for clearly wrong sizes or strong duplicate/unusual-variant signals.",
       "- Do not claim brand familiarity unless it appears in user_profile.topBrands or recentPurchases.",
       "- Keep everything short and concise.",
+      "- Limit each of summary, action, and sustainability to 130 characters or fewer (no paragraphs).",
       "Input JSON:",
       JSON.stringify({ user_profile: inputPayload.user_profile, cart_items: inputPayload.cart_items }),
       `Return only valid JSON: {"items": [<one object per cart item in the same order>]}`,
@@ -1324,6 +1325,14 @@ function normalizeCompactCartReasoning(raw) {
           ? "keep"
           : "confirm_order";
 
+  const confRaw = sanitizeText(raw && raw.confidence).toLowerCase();
+  const confFromModel = confRaw === "high" || confRaw === "medium" || confRaw === "low"
+    ? {
+      confidence: confRaw,
+      confidence_reason: sanitizeText(raw && raw.confidence_reason) || "Model-reported confidence"
+    }
+    : inferBackendConfidence(normalizedRiskLevel, tags, summaryText);
+
   return {
     return_probability: normalizedRiskLevel === "high" ? 0.8 : normalizedRiskLevel === "moderate" ? 0.55 : 0.2,
     accidental_order_probability: tags.includes("duplicate_order") ? 0.7 : 0,
@@ -1335,8 +1344,25 @@ function normalizeCompactCartReasoning(raw) {
     risk_level: normalizedRiskLevel,
     tags,
     summary_text: summaryText,
-    action_text: sanitizeText(raw && raw.action)
+    action_text: sanitizeText(raw && raw.action),
+    confidence: confFromModel.confidence,
+    confidence_reason: confFromModel.confidence_reason
   };
+}
+
+function inferBackendConfidence(level, tags, summary) {
+  const tagList = Array.isArray(tags) ? tags : [];
+  const s = sanitizeText(summary).toLowerCase();
+  if (tagList.includes("size_mismatch") && level === "high") {
+    return { confidence: "high", confidence_reason: "Strong size mismatch signal" };
+  }
+  if (tagList.includes("size_mismatch") || tagList.includes("duplicate_order")) {
+    return { confidence: "medium", confidence_reason: "Clear tag alignment with profile signals" };
+  }
+  if (tagList.length || s.length > 20) {
+    return { confidence: "medium", confidence_reason: "Mixed signals from cart text" };
+  }
+  return { confidence: "low", confidence_reason: "Limited evidence in visible text" };
 }
 
 function adjustCompactCartRiskLevel(rawRiskLevel, hasSizeMismatch, summary) {
