@@ -686,11 +686,13 @@
 
     // Prefer the short summary; fall back to full explanation only if no summary.
     const explanation = sanitizeWidgetText(finalRisk.summaryText || finalRisk.explanation);
-    const fitSnippet = productPage.fitGuidance && productPage.fitGuidance.length
-      ? sanitizeWidgetText(productPage.fitGuidance[0])
-      : "";
-    // Only show fit snippet separately if it adds new info not already in explanation.
-    const showFitLine = fitSnippet && !explanation.toLowerCase().includes(fitSnippet.toLowerCase().slice(0, 24));
+    const fitSnippet = pickCompatibleFitSnippet(productPage.fitGuidance, explanation);
+    // Only show fit snippet separately if it adds new info and does not contradict the summary.
+    const showFitLine = Boolean(
+      fitSnippet
+      && fitSnippetAddsClarity(fitSnippet, explanation)
+      && !explanation.toLowerCase().includes(fitSnippet.toLowerCase().slice(0, 24))
+    );
     const bodyLine = explanation || fitSnippet;
 
     // Suggestion only for non-trivial actions.
@@ -713,6 +715,45 @@
 
   function sanitizeWidgetText(value) {
     return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  }
+
+  function pickCompatibleFitSnippet(fitGuidance, explanation) {
+    const lines = Array.isArray(fitGuidance)
+      ? fitGuidance.map((s) => sanitizeWidgetText(s)).filter(Boolean)
+      : [];
+    if (!lines.length) {
+      return "";
+    }
+    const ex = sanitizeWidgetText(explanation);
+    const compatible = lines.filter((line) => fitSnippetAddsClarity(line, ex));
+    return compatible.length ? compatible[0] : "";
+  }
+
+  /**
+   * Avoid showing "True to size" under a summary that already says reviewers recommend sizing down (or vice versa).
+   */
+  function fitSnippetAddsClarity(fitLine, explanation) {
+    const f = fitLine.toLowerCase();
+    const e = explanation.toLowerCase();
+    const saysTrueToSize = /\btrue to size|true-to-size\b/i.test(f);
+    const lineSaysDown = /\b(size\s*down|sizing down|runs large|half size down|had to size down)\b/i.test(f);
+    const lineSaysUp = /\b(size\s*up|sizing up|runs small)\b/i.test(f);
+    const summarySaysDown = /\b(size\s*down|sizing down|runs large|recommend.*down|reviewers.*down|needing to size down|users needing to size)\b/i.test(e);
+    const summarySaysUp = /\b(size\s*up|sizing up|runs small|recommend.*up)\b/i.test(e);
+
+    if (saysTrueToSize && (summarySaysDown || summarySaysUp)) {
+      return false;
+    }
+    if (lineSaysDown && (/\btrue to size\b/i.test(e) || summarySaysUp)) {
+      return false;
+    }
+    if (lineSaysUp && (/\btrue to size\b/i.test(e) || summarySaysDown)) {
+      return false;
+    }
+    if (summarySaysDown && lineSaysDown) {
+      return false;
+    }
+    return true;
   }
 
   function riskIcon(tone) {

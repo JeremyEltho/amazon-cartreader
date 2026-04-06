@@ -6,10 +6,11 @@
     "http://localhost:3001/api/return-risk-reasoning",
     "http://127.0.0.1:3001/api/return-risk-reasoning"
   ];
-  const DIRECT_GEMINI_MODEL_CANDIDATES = [
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-flash"
-  ];
+  const DIRECT_GEMINI_MODEL_CANDIDATES = Array.isArray(
+    global.INTENTCART_GEMINI_MODEL_CANDIDATES
+  )
+    ? Array.from(global.INTENTCART_GEMINI_MODEL_CANDIDATES)
+    : ["gemini-2.5-flash-lite", "gemini-2.5-flash"];
   const COLOR_TOKENS = [
     "black", "blue", "white", "red", "green", "gray", "grey", "pink",
     "purple", "brown", "beige", "yellow", "orange", "silver"
@@ -437,7 +438,7 @@
         "For EACH item in cart_items, return one risk analysis object.",
         "Use only evidence in the JSON input. No outside product knowledge.",
         "product fields are raw visible strings from Amazon cart rows.",
-        "Rules: flag size_mismatch when size differs from user's usual. Major apparel/footwear mismatches = high risk.",
+        "Rules: flag size_mismatch when size differs from user's usual. Shoes: 2+ full sizes apart = high. Tops: letter sizes 2+ steps (e.g. S vs L) = high. Pants: waist or inseam 4+ inches off = high. Half-steps (9 vs 9.5) or one letter (S vs M) = moderate unless text shows a huge gap.",
         "Input JSON:",
         JSON.stringify(batchPayload),
         'Return only valid JSON: {"items": [<one object per cart item in order>]}',
@@ -558,9 +559,13 @@
         "10. Map apparel items to the closest size category in user_profile.topSizesByCategory, such as shirts, pants, or outerwear, when comparing sizes",
         "11. If the usual size and selected size are far apart and the page also says runs large or size down, that should usually produce at least moderate return risk",
         "12. If user_profile.possibleDuplicates shows an exact recent non-consumable duplicate, accidental_order_probability should usually be at least 0.65 unless the page data suggests an intentional variant change",
+        "13. If fit snippets conflict (e.g. true to size in one place vs reviewers saying size down elsewhere), weigh review text and the selected size together; do not assign high risk for a single half-size step from usual unless reviews clearly signal runs large/small for this product.",
         "Size-based risk rules (apply strictly):",
         "- If user has a known usual size for this category and the selected size matches → low risk from size",
         "- If selected size differs slightly (e.g. 9 vs 9.5, S vs M, 32x30 vs 32x32) → moderate risk, tag size_mismatch",
+        "- If selected shoe size differs from usual by two or more full sizes (e.g. 6 vs 10, 8 vs 11) → high risk, tag size_mismatch",
+        "- For tops/dresses: letter sizes two or more steps apart (e.g. S vs L, M vs XXL) → high risk, tag size_mismatch",
+        "- For pants: waist or inseam four or more inches off usual (e.g. 32x30 vs 38x34) → high risk, tag size_mismatch",
         "- If selected size differs significantly (e.g. 9 vs 12, S vs XL, 32x30 vs 36x32) → high risk, tag size_mismatch",
         "- If page says runs large or runs small and the user has not accounted for that → increase risk by one level",
         "- If no size information is available for this item type, do not penalize for size",
@@ -720,13 +725,11 @@
     const actionText = sanitizeText(raw && (raw.action || raw.action_text));
     const sustainability = sanitizeText(raw && (raw.sustainability || raw.sustainability_message));
 
-    // Size mismatch always means high return risk.
-    const riskLevel = hasSizeMismatch
-      ? "high"
-      : (() => {
-          const r = sanitizeText(raw && raw.risk_level).toLowerCase();
-          return r === "high" || r === "moderate" || r === "low" ? r : "low";
-        })();
+    const riskLevel = adjustCompactRiskLevel(
+      sanitizeText(raw && raw.risk_level),
+      hasSizeMismatch,
+      summary
+    );
 
     const primaryReason = hasSizeMismatch
       ? "size_mismatch"
@@ -758,6 +761,187 @@
       summary_text: summary,
       action_text: actionText
     };
+  }
+
+  /**
+   * Aligns UI risk with model output: slight half-step mismatches (e.g. 9.5 vs 10) stay moderate unless
+   * the summary clearly describes a major size gap. Never force "high" solely because of size_mismatch tag.
+   */
+  function adjustCompactRiskLevel(rawRiskLevel, hasSizeMismatch, summary) {
+    let level = sanitizeText(rawRiskLevel).toLowerCase();
+    if (level !== "high" && level !== "moderate" && level !== "low") {
+      level = "low";
+    }
+
+    if (hasSizeMismatch && level === "low") {
+      level = "moderate";
+    }
+
+    if (hasSizeMismatch && level === "high" && isSlightSizeMismatchSummary(summary)) {
+      level = "moderate";
+    }
+
+    if (hasSizeMismatch && isLargeApparelSizeMismatchSummary(summary)) {
+      if (level === "low" || level === "moderate") {
+        level = "high";
+      }
+    }
+
+    return level;
+  }
+
+  /**
+   * Footwear US sizes, letter sizes (tops), waist×inseam (pants), and strong wording.
+   */
+  function isLargeApparelSizeMismatchSummary(text) {
+    const s = sanitizeText(text).toLowerCase();
+    if (!s) {
+      return false;
+    }
+
+    if (/\b(significantly|much smaller|much larger|dramatically|far apart|several sizes|multiple sizes)\b/i.test(s)) {
+      return true;
+    }
+
+    if (/\b(significant|substantial)\b.*\b(smaller|larger|difference|gap|mismatch)\b/i.test(s)) {
+      return true;
+    }
+
+    if (largeShoeSizeGapInSummary(s)) {
+      return true;
+    }
+
+    if (largeLetterSizeGapInSummary(s)) {
+      return true;
+    }
+
+    if (largePantsMeasurementGapInSummary(s)) {
+      return true;
+    }
+
+    return false;
+  }
+
+  function largeShoeSizeGapInSummary(s) {
+    const nums = s.match(/\b(?:1[0-5]|[4-9])(?:\.5)?\b/g);
+    if (!nums || nums.length < 2) {
+      return false;
+    }
+    const vals = [];
+    for (const n of nums) {
+      const v = parseFloat(n);
+      if (Number.isFinite(v) && v >= 4 && v <= 15) {
+        vals.push(v);
+      }
+    }
+    if (vals.length < 2) {
+      return false;
+    }
+    const min = Math.min(...vals);
+    const max = Math.max(...vals);
+    return max - min >= 2;
+  }
+
+  function letterSizeOrdinal(token) {
+    const t = String(token || "").toLowerCase().trim();
+    if (t === "xxs" || t === "xx-small") return 0;
+    if (t === "xs" || t === "x-small") return 1;
+    if (t === "s" || t === "small") return 2;
+    if (t === "m" || t === "medium") return 3;
+    if (t === "l" || t === "large") return 4;
+    if (t === "xl" || t === "x-large" || t === "xlarge") return 5;
+    if (t === "xxl" || t === "2xl" || t === "xx-large") return 6;
+    if (t === "xxxl" || t === "3xl" || t === "xxx-large") return 7;
+    return -1;
+  }
+
+  function largeLetterSizeGapInSummary(s) {
+    const re = /\b(xx-small|xxs|x-small|xs|small|medium|large|x-large|xlarge|xl|xx-large|xxl|2xl|xxxl|3xl|xxx-large|s|m|l)\b/gi;
+    const ordinals = [];
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      const ord = letterSizeOrdinal(m[1]);
+      if (ord >= 0) {
+        ordinals.push(ord);
+      }
+    }
+    if (ordinals.length < 2) {
+      return false;
+    }
+    const uniq = [...new Set(ordinals)];
+    if (uniq.length < 2) {
+      return false;
+    }
+    const min = Math.min(...uniq);
+    const max = Math.max(...uniq);
+    return max - min >= 2;
+  }
+
+  function largePantsMeasurementGapInSummary(s) {
+    const pairRe = /\b(\d{2})\s*[x×]\s*(\d{2})\b/g;
+    const pairs = [];
+    let m;
+    while ((m = pairRe.exec(s)) !== null) {
+      pairs.push({
+        w: parseInt(m[1], 10),
+        inseam: parseInt(m[2], 10)
+      });
+    }
+    if (pairs.length >= 2) {
+      const wDiff = Math.abs(pairs[0].w - pairs[1].w);
+      const iDiff = Math.abs(pairs[0].inseam - pairs[1].inseam);
+      if (wDiff >= 4 || iDiff >= 4) {
+        return true;
+      }
+    }
+
+    const contextHint = /\b(pant|jean|denim|trouser|inseam|waist|length)\b/i.test(s);
+    if (contextHint) {
+      const inchNums = s.match(/\b(2[8-9]|[34][0-9]|5[0-4])\b/g);
+      if (inchNums && inchNums.length >= 2) {
+        const vals = inchNums
+          .map((x) => parseInt(x, 10))
+          .filter((n) => n >= 28 && n <= 54);
+        if (vals.length >= 2) {
+          const lo = Math.min(...vals);
+          const hi = Math.max(...vals);
+          if (hi - lo >= 4) {
+            return true;
+          }
+        }
+      }
+    }
+
+    return false;
+  }
+
+  function isSlightSizeMismatchSummary(text) {
+    const s = sanitizeText(text).toLowerCase();
+    if (!s) {
+      return false;
+    }
+
+    if (/\b(significant|significantly|major|substantial|far apart|two full|three sizes|multiple sizes|several sizes)\b/i.test(s)) {
+      return false;
+    }
+
+    if (/\b(9\.?\s*5|9\s*½|nine[\s.]*point[\s.]*five)\b.*\b(10|ten)\b|\b(10|ten)\b.*\b(9\.?\s*5|9\s*½)\b/i.test(s)) {
+      return true;
+    }
+
+    if (/\b(half[- ]?size|half size|one half|0\.5\b|\.5\s*(size|step))\b/i.test(s)) {
+      return true;
+    }
+
+    if (/\b(slight|minor|small|narrow)\b.*\b(difference|mismatch|gap)\b/i.test(s)) {
+      return true;
+    }
+
+    if (/\bone (size|letter|step)\b.*\b(difference|off)\b/i.test(s)) {
+      return true;
+    }
+
+    return false;
   }
 
   function describeReasoningFailure(error) {
