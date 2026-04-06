@@ -7,18 +7,22 @@
     <link rel="stylesheet" href="popup.css">
   </head>
   <body>
-    <main class="popup">
-
-      <!-- Header -->
-      <header class="header">
-        <div class="header__brand">
-          <img src="logo.svg" alt="IntentCart" class="header__logo">
+    <div class="popup">
+      <header class="header header--sticky">
+        <div class="header__row">
+          <div class="header__brand">
+            <img src="logo.svg" alt="IntentCart" class="header__logo">
+          </div>
+          <span id="backend-status" class="backend-status" title="Local backend">…</span>
         </div>
         <p class="header__sub">Amazon sustainability tracker</p>
+        <button id="dark-mode-toggle" type="button" class="dark-mode-toggle" aria-pressed="false" title="Toggle dark mode">Dark</button>
       </header>
 
+      <div class="popup__body">
+
       <!-- Profile / Onboarding section -->
-      <section class="section">
+      <section class="section section-card">
 
         <!-- Not connected: prompt to scan -->
         <div id="onboard-panel">
@@ -28,7 +32,8 @@
         </div>
 
         <!-- On orders page: scan buttons -->
-        <div id="scraper-panel" hidden>
+        <div id="scraper-panel" class="section-block" hidden>
+          <h2 class="section-card__title">Scan orders</h2>
           <p id="scraper-status" class="scraper-status"></p>
           <div class="btn-group">
             <button id="scrape-all-btn" class="btn btn--primary" type="button">Scan all order pages</button>
@@ -41,12 +46,19 @@
 
         <!-- Profile ready: eco impact summary -->
         <div id="profile-panel" hidden>
+          <h2 class="section-card__title">Your impact</h2>
+
           <div class="profile-meta">
             <span id="profile-orders" class="profile-meta__value">-</span>
             <span class="profile-meta__label">orders scanned</span>
             <span class="profile-meta__sep">·</span>
             <span id="profile-updated" class="profile-meta__label">-</span>
+            <span id="profile-relative" class="profile-meta__relative"></span>
           </div>
+
+          <p id="personality-label" class="personality-label" hidden></p>
+
+          <div id="profile-glance" class="profile-glance" hidden></div>
 
           <div class="eco-summary">
             <div class="eco-summary__item">
@@ -58,48 +70,95 @@
               <p class="eco-summary__label">return waste (lbs)</p>
             </div>
           </div>
+          <p id="eco-return-rate" class="eco-subline"></p>
+          <p id="eco-equivalents" class="eco-equivalents"></p>
+          <p id="best-return-category" class="eco-subline eco-subline--positive"></p>
 
-          <!-- Gemini AI recommendation -->
-          <div id="ai-rec-panel" class="ai-rec" hidden>
-            <p class="ai-rec__label">AI Recommendation</p>
-            <p id="ai-rec-text" class="ai-rec__text"></p>
-            <ul id="ai-tips-list" class="ai-tips"></ul>
+          <div id="recent-buys" class="recent-buys" hidden>
+            <p class="recent-buys__title">Recent purchases</p>
+            <ul id="recent-buys-list" class="recent-buys__list"></ul>
           </div>
-          <p id="ai-rec-loading" class="state-detail" hidden>Analyzing your profile with Gemini…</p>
-          <p id="profile-sync-status" class="state-detail" hidden></p>
 
-          <div id="manual-preferences-panel" class="manual-prefs" hidden>
-            <p id="manual-preferences-title" class="manual-prefs__title">Help complete your preference profile</p>
-            <p id="manual-preferences-missing" class="manual-prefs__missing"></p>
-            <div class="manual-prefs__grid">
-              <label class="manual-prefs__field">
-                <span>Shoe size</span>
-                <input id="manual-size-shoes" type="text" placeholder="e.g. 10.5">
-              </label>
-              <label class="manual-prefs__field">
-                <span>Shirt size</span>
-                <input id="manual-size-shirts" type="text" placeholder="e.g. medium">
-              </label>
-              <label class="manual-prefs__field">
-                <span>Pants size</span>
-                <input id="manual-size-pants" type="text" placeholder="e.g. 32x30">
-              </label>
-              <label class="manual-prefs__field">
-                <span>Outerwear size</span>
-                <input id="manual-size-outerwear" type="text" placeholder="e.g. large">
-              </label>
+          <details id="eco-insights-wrap" class="details-block">
+            <summary>Footprint details</summary>
+            <div id="eco-insights" class="eco-insights">
+              <p class="eco-insights__title">By category</p>
+              <ul id="eco-category-list" class="eco-insights__list"></ul>
+              <p class="eco-insights__title">Recent months (est. CO₂e)</p>
+              <ul id="eco-monthly-list" class="eco-insights__list eco-insights__list--monthly"></ul>
             </div>
-            <label class="manual-prefs__field">
-              <span>Preferred colors (comma separated)</span>
-              <input id="manual-top-colors" type="text" placeholder="e.g. black, blue, white">
-            </label>
-            <label class="manual-prefs__field">
-              <span>Preferred brands (comma separated)</span>
-              <input id="manual-top-brands" type="text" placeholder="e.g. nike, under armour">
-            </label>
-            <button id="save-manual-prefs-btn" class="btn btn--secondary" type="button">Save profile hints</button>
-            <p id="manual-preferences-status" class="state-detail" hidden></p>
+          </details>
+
+          <details class="details-block">
+            <summary>AI tips</summary>
+            <div id="ai-rec-panel" class="ai-rec" hidden>
+              <p class="ai-rec__label">Recommendation</p>
+              <p id="ai-rec-text" class="ai-rec__text"></p>
+              <ul id="ai-tips-list" class="ai-tips"></ul>
+            </div>
+            <p id="ai-rec-loading" class="state-detail" hidden>Analyzing your profile with Gemini…</p>
+            <p id="ai-rec-error" class="state-detail ai-rec-error" hidden></p>
+          </details>
+
+          <p id="profile-sync-status" class="state-detail" hidden></p>
+          <p id="orders-sync-status" class="state-detail" hidden></p>
+
+          <details id="manual-preferences-wrap" class="details-block">
+            <summary>Profile hints</summary>
+            <div id="manual-preferences-panel" class="manual-prefs">
+              <p id="manual-preferences-title" class="manual-prefs__title">Help complete your preference profile</p>
+              <p id="manual-preferences-missing" class="manual-prefs__missing"></p>
+              <div class="manual-prefs__grid">
+                <label class="manual-prefs__field">
+                  <span>Shoe size</span>
+                  <input id="manual-size-shoes" type="text" placeholder="e.g. 10.5" autocomplete="off">
+                </label>
+                <label class="manual-prefs__field">
+                  <span>Shirt size</span>
+                  <input id="manual-size-shirts" type="text" placeholder="e.g. medium" autocomplete="off">
+                </label>
+                <label class="manual-prefs__field">
+                  <span>Pants size</span>
+                  <input id="manual-size-pants" type="text" placeholder="e.g. 32x30" autocomplete="off">
+                </label>
+                <label class="manual-prefs__field">
+                  <span>Outerwear size</span>
+                  <input id="manual-size-outerwear" type="text" placeholder="e.g. large" autocomplete="off">
+                </label>
+              </div>
+              <label class="manual-prefs__field">
+                <span>Preferred colors (comma separated)</span>
+                <input id="manual-top-colors" type="text" placeholder="e.g. black, blue, white" autocomplete="off">
+              </label>
+              <label class="manual-prefs__field">
+                <span>Preferred brands (comma separated)</span>
+                <input id="manual-top-brands" type="text" placeholder="e.g. nike, under armour" autocomplete="off">
+              </label>
+              <button id="save-manual-prefs-btn" class="btn btn--secondary" type="button">Save profile hints</button>
+              <p id="manual-preferences-status" class="state-detail" hidden></p>
+            </div>
+          </details>
+
+          <div class="quick-actions">
+            <button id="copy-summary-btn" type="button" class="btn btn--secondary">Copy eco summary</button>
+            <div class="quick-links">
+              <a id="link-cart" class="quick-links__a" href="https://www.amazon.com/gp/cart/view.html" target="_blank" rel="noreferrer">Cart</a>
+              <span class="quick-links__sep">·</span>
+              <a id="link-orders" class="quick-links__a" href="https://www.amazon.com/your-orders/orders" target="_blank" rel="noreferrer">Orders</a>
+            </div>
+            <p class="pin-hint">Tip: pin IntentCart for one-click access from the toolbar.</p>
           </div>
+
+          <details class="details-block">
+            <summary>Export / import data</summary>
+            <p class="data-portability__hint">Backup or restore your profile and scanned orders (JSON).</p>
+            <div class="data-portability">
+              <button id="export-data-btn" class="btn btn--secondary" type="button">Export</button>
+              <button id="import-data-trigger" class="btn btn--secondary" type="button">Import</button>
+              <input id="import-data-input" type="file" accept="application/json,.json" hidden>
+              <p id="data-portability-status" class="state-detail data-portability__status" hidden></p>
+            </div>
+          </details>
 
           <button id="rescan-btn" class="link-btn" type="button">Rescan orders</button>
         </div>
@@ -107,9 +166,10 @@
       </section>
 
       <!-- Cart section — only shown on cart pages -->
-      <section id="cart-section" class="section section--cart" hidden>
+      <section id="cart-section" class="section section-card section--cart" hidden>
+        <h2 class="section-card__title">Cart</h2>
         <div class="cart-header">
-          <h2 class="cart-header__title">Cart</h2>
+          <p id="cart-vs-history" class="cart-vs-history"></p>
           <span id="eco-grade-badge" class="eco-grade hidden"></span>
         </div>
 
@@ -123,8 +183,10 @@
         <ul id="cart-items" class="cart-items" hidden></ul>
       </section>
 
-    </main>
+      </div>
+    </div>
 
+    <script src="shared-gemini-config.js"></script>
     <script src="eco-engine.js"></script>
     <script src="order-profile.js"></script>
     <script src="return-risk-engine.js"></script>

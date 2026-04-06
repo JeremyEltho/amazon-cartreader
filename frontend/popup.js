@@ -5,6 +5,7 @@
 const stateBadgeEl       = document.getElementById("state-badge");
 const stateDetailEl      = document.getElementById("state-detail");
 const ordersLinkEl       = document.getElementById("orders-link");
+const ordersQuickLinkEl  = document.getElementById("link-orders");
 const onboardPanelEl     = document.getElementById("onboard-panel");
 const scraperPanelEl     = document.getElementById("scraper-panel");
 const scraperStatusEl    = document.getElementById("scraper-status");
@@ -22,7 +23,17 @@ const aiRecPanelEl       = document.getElementById("ai-rec-panel");
 const aiRecTextEl        = document.getElementById("ai-rec-text");
 const aiTipsListEl       = document.getElementById("ai-tips-list");
 const aiRecLoadingEl     = document.getElementById("ai-rec-loading");
+const aiRecErrorEl       = document.getElementById("ai-rec-error");
 const profileSyncStatusEl = document.getElementById("profile-sync-status");
+const ordersSyncStatusEl = document.getElementById("orders-sync-status");
+const ecoInsightsEl      = document.getElementById("eco-insights");
+const ecoCategoryListEl  = document.getElementById("eco-category-list");
+const ecoMonthlyListEl   = document.getElementById("eco-monthly-list");
+const exportDataBtnEl    = document.getElementById("export-data-btn");
+const importDataTriggerEl = document.getElementById("import-data-trigger");
+const importDataInputEl  = document.getElementById("import-data-input");
+const dataPortabilityStatusEl = document.getElementById("data-portability-status");
+const manualPreferencesWrapEl = document.getElementById("manual-preferences-wrap");
 const manualPreferencesPanelEl = document.getElementById("manual-preferences-panel");
 const manualPreferencesMissingEl = document.getElementById("manual-preferences-missing");
 const manualSizeShoesEl = document.getElementById("manual-size-shoes");
@@ -41,6 +52,19 @@ const ecoCartWarningsEl  = document.getElementById("eco-cart-warnings");
 const ecoWarningsListEl  = document.getElementById("eco-warnings-list");
 const ecoTipEl           = document.getElementById("eco-tip");
 const cartItemsEl        = document.getElementById("cart-items");
+const backendStatusEl    = document.getElementById("backend-status");
+const personalityLabelEl = document.getElementById("personality-label");
+const profileGlanceEl    = document.getElementById("profile-glance");
+const ecoReturnRateEl    = document.getElementById("eco-return-rate");
+const ecoEquivalentsEl   = document.getElementById("eco-equivalents");
+const bestReturnCategoryEl = document.getElementById("best-return-category");
+const recentBuysEl       = document.getElementById("recent-buys");
+const recentBuysListEl   = document.getElementById("recent-buys-list");
+const ecoInsightsWrapEl  = document.getElementById("eco-insights-wrap");
+const copySummaryBtnEl   = document.getElementById("copy-summary-btn");
+const cartVsHistoryEl    = document.getElementById("cart-vs-history");
+const profileRelativeEl  = document.getElementById("profile-relative");
+const darkModeToggleEl   = document.getElementById("dark-mode-toggle");
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -49,12 +73,35 @@ const STORAGE_KEYS = {
   orderPreferenceProfile: "orderPreferenceProfile",
   scrapedOrdersBuffer: "scrapedOrdersBuffer",
   ecoStats: "ecoStats",
-  manualPreferences: "manualPreferences"
+  manualPreferences: "manualPreferences",
+  darkModeUi: "darkModeUi"
 };
 
+const HEALTH_ENDPOINTS = [
+  "http://localhost:3000/api/health",
+  "http://127.0.0.1:3000/api/health",
+  "http://localhost:3001/api/health",
+  "http://127.0.0.1:3001/api/health"
+];
+
+/** ~kg CO₂ absorbed per tree per year (order-of-magnitude for copy only). */
+const TREE_CO2_KG_PER_YEAR = 22;
+
 const DEFAULT_SHOE_SIZE = "9";
-const BACKGROUND_CRAWL_MAX_PAGES = 35;
-const AMAZON_ORDERS_URL = "https://www.amazon.com/your-orders/orders";
+/** Per calendar year when using full-year filters (background caps at 80). */
+const BACKGROUND_CRAWL_MAX_PAGES = 80;
+
+function getAmazonOrdersUrlForYear(year) {
+  const u = new URL("https://www.amazon.com/your-orders/orders");
+  u.searchParams.set("orderFilter", `year-${year}`);
+  return u.toString();
+}
+
+function applyAmazonOrderLinkHrefs() {
+  const href = getAmazonOrdersUrlForYear(new Date().getFullYear());
+  ordersLinkEl.href = href;
+  if (ordersQuickLinkEl) ordersQuickLinkEl.href = href;
+}
 
 // ── State ────────────────────────────────────────────────────────────────────
 
@@ -64,6 +111,7 @@ let currentScrapedOrders = [];
 let isBackgroundCrawlInProgress = false;
 let currentPreferredSize = DEFAULT_SHOE_SIZE;
 let profileSyncMessage = "";
+let ordersSyncMessage = "";
 let manualPreferences = createEmptyManualPreferences();
 
 // ── Init ─────────────────────────────────────────────────────────────────────
@@ -71,12 +119,18 @@ let manualPreferences = createEmptyManualPreferences();
 document.addEventListener("DOMContentLoaded", init);
 
 async function init() {
+  applyAmazonOrderLinkHrefs();
   scrapeAllBtnEl.addEventListener("click", handleScrapeAll);
   scrapePageBtnEl.addEventListener("click", handleScrapePage);
   buildBtnEl.addEventListener("click", handleBuild);
   clearBtnEl.addEventListener("click", handleClear);
   rescanBtnEl.addEventListener("click", handleRescan);
   saveManualPrefsBtnEl.addEventListener("click", handleSaveManualPreferences);
+  exportDataBtnEl.addEventListener("click", handleExportData);
+  importDataTriggerEl.addEventListener("click", () => importDataInputEl.click());
+  importDataInputEl.addEventListener("change", handleImportData);
+  copySummaryBtnEl.addEventListener("click", handleCopySummary);
+  darkModeToggleEl.addEventListener("click", toggleDarkMode);
   chrome.runtime.onMessage.addListener(handleRuntimeMessage);
 
   const stored = await chrome.storage.local.get(Object.values(STORAGE_KEYS));
@@ -90,7 +144,9 @@ async function init() {
     : null;
   currentEcoStats = stored[STORAGE_KEYS.ecoStats] || null;
   manualPreferences = normalizeManualPreferences(stored[STORAGE_KEYS.manualPreferences]);
+  applyDarkModeClass(Boolean(stored[STORAGE_KEYS.darkModeUi]));
   await syncProfileWithBackend();
+  await refreshBackendStatus();
 
   const tab = await getActiveTab();
   render(tab);
@@ -121,23 +177,39 @@ function render(tab) {
     }
     profileSyncStatusEl.hidden = true;
     profileSyncStatusEl.textContent = "";
+    ordersSyncStatusEl.hidden = true;
+    ordersSyncStatusEl.textContent = "";
+    aiRecErrorEl.hidden = true;
+    aiRecErrorEl.textContent = "";
     manualPreferencesPanelEl.hidden = true;
     manualPreferencesStatusEl.hidden = true;
     manualPreferencesStatusEl.textContent = "";
+    profileRelativeEl.textContent = "";
   } else {
     // Profile exists
     profileOrdersEl.textContent = currentProfile.orderCount || 0;
     profileUpdatedEl.textContent = formatDate(currentProfile.generatedAt);
+    profileRelativeEl.textContent = formatRelativeTime(currentProfile.generatedAt);
 
     if (currentEcoStats) {
       ecoCo2El.textContent = `~${currentEcoStats.lifetimeCo2Kg} kg`;
       ecoWasteEl.textContent = currentEcoStats.returnCount > 0
         ? `~${currentEcoStats.returnWasteLbs} lbs`
         : "none";
+      const rr = currentEcoStats.returnRate;
+      ecoReturnRateEl.textContent = typeof rr === "number"
+        ? `Return rate: ${Math.round(rr * 100)}% of item lines`
+        : "";
+    } else {
+      ecoReturnRateEl.textContent = "";
     }
 
     profileSyncStatusEl.hidden = !profileSyncMessage;
     profileSyncStatusEl.textContent = profileSyncMessage;
+    ordersSyncStatusEl.hidden = !ordersSyncMessage;
+    ordersSyncStatusEl.textContent = ordersSyncMessage;
+    renderProfileExtras();
+    renderEcoInsights();
     renderManualPreferencePrompt();
   }
 
@@ -171,6 +243,303 @@ function renderEcoProfile() {
   ecoWasteEl.textContent = currentEcoStats.returnCount > 0
     ? `~${currentEcoStats.returnWasteLbs} lbs`
     : "none";
+  const rr = currentEcoStats.returnRate;
+  ecoReturnRateEl.textContent = typeof rr === "number"
+    ? `Return rate: ${Math.round(rr * 100)}% of item lines`
+    : "";
+  renderProfileExtras();
+  renderEcoInsights();
+}
+
+function renderProfileExtras() {
+  if (!currentProfile || !currentEcoStats) {
+    personalityLabelEl.hidden = true;
+    profileGlanceEl.hidden = true;
+    ecoEquivalentsEl.textContent = "";
+    bestReturnCategoryEl.textContent = "";
+    recentBuysEl.hidden = true;
+    return;
+  }
+
+  const personality = deriveShoppingPersonality(currentProfile);
+  personalityLabelEl.textContent = personality;
+  personalityLabelEl.hidden = !personality;
+
+  profileGlanceEl.innerHTML = "";
+  const brands = (currentProfile.topBrands || []).slice(0, 3);
+  const colors = (currentProfile.topColors || []).slice(0, 3);
+  for (const b of brands) {
+    const v = b && b.value ? b.value : "";
+    if (!v) continue;
+    profileGlanceEl.appendChild(makeGlancePill(v));
+  }
+  for (const c of colors) {
+    const v = c && c.value ? c.value : "";
+    if (!v) continue;
+    profileGlanceEl.appendChild(makeGlancePill(v));
+  }
+  profileGlanceEl.hidden = profileGlanceEl.childElementCount === 0;
+
+  const kg = currentEcoStats.lifetimeCo2Kg;
+  const miles = Math.round(kg * 2.5);
+  const treeYears = kg > 0 ? (kg / TREE_CO2_KG_PER_YEAR).toFixed(1) : "0";
+  ecoEquivalentsEl.textContent = `Rough estimates: ~${miles} mi driving equivalent · ~${treeYears} tree-years CO₂ uptake (order-of-magnitude only).`;
+
+  const best = deriveBestReturnCategory(currentEcoStats);
+  bestReturnCategoryEl.textContent = best
+    ? `Lowest return rate: ${best.category} (${Math.round(best.rate * 100)}%)`
+    : "";
+
+  renderRecentBuysSnippet();
+  renderMonthOverMonthHint();
+}
+
+function makeGlancePill(text) {
+  const span = document.createElement("span");
+  span.className = "pill-glance";
+  span.textContent = text;
+  return span;
+}
+
+function deriveShoppingPersonality(profile) {
+  const cats = Array.isArray(profile.topCategories) ? profile.topCategories : [];
+  if (!cats.length) return "";
+
+  const top = cats[0] && cats[0].value ? String(cats[0].value).toLowerCase() : "";
+  const second = cats[1] && cats[1].value ? String(cats[1].value).toLowerCase() : "";
+  const c0 = cats[0].count || 0;
+  const c1 = cats[1] ? cats[1].count || 0 : 0;
+
+  if (top && c0 > (c1 || 0) * 2) {
+    if (top.includes("apparel") || top.includes("shoe")) return "Mostly fashion & footwear";
+    if (top.includes("electronic")) return "Tech-heavy shopper";
+    if (top.includes("book")) return "Lots of reading";
+    if (top.includes("grocery") || top.includes("beverage")) return "Pantry & drinks focused";
+    return `Mostly ${top}`;
+  }
+
+  if (top && second && top !== second) {
+    return "Mixed cart — varied categories";
+  }
+
+  return "Balanced categories";
+}
+
+function deriveBestReturnCategory(ecoStats) {
+  const rates = ecoStats && ecoStats.returnRateByCategory;
+  if (!rates || typeof rates !== "object") return null;
+
+  let bestCat = null;
+  let bestRate = 2;
+
+  for (const [cat, rate] of Object.entries(rates)) {
+    if (typeof rate !== "number") continue;
+    const total = ecoStats.categoryBreakdown && ecoStats.categoryBreakdown.find((r) => r.category === cat);
+    const n = total && total.count ? total.count : 0;
+    if (n < 2) continue;
+    if (rate < bestRate) {
+      bestRate = rate;
+      bestCat = cat;
+    }
+  }
+
+  if (bestCat == null) return null;
+  return { category: bestCat, rate: bestRate };
+}
+
+function renderRecentBuysSnippet() {
+  const recent = currentProfile && Array.isArray(currentProfile.recentPurchases)
+    ? currentProfile.recentPurchases
+    : [];
+
+  if (!recent.length) {
+    recentBuysEl.hidden = true;
+    return;
+  }
+
+  recentBuysEl.hidden = false;
+  recentBuysListEl.innerHTML = "";
+  for (const row of recent.slice(0, 3)) {
+    const li = document.createElement("li");
+    li.textContent = row.title || row.signature || "Item";
+    recentBuysListEl.appendChild(li);
+  }
+}
+
+function renderMonthOverMonthHint() {
+  const monthly = currentEcoStats && Array.isArray(currentEcoStats.monthlyCo2ByMonth)
+    ? currentEcoStats.monthlyCo2ByMonth
+    : [];
+
+  if (monthly.length < 2) return;
+
+  const a = monthly[0];
+  const b = monthly[1];
+  if (!a || !b || !a.co2Kg || !b.co2Kg) return;
+
+  const delta = a.co2Kg - b.co2Kg;
+  const pct = b.co2Kg > 0 ? Math.round((delta / b.co2Kg) * 100) : 0;
+  const line = delta <= 0
+    ? `Recent month CO₂ estimate is ${Math.abs(pct)}% lower than prior month.`
+    : `Recent month CO₂ estimate is ${pct}% higher than prior month.`;
+
+  if (ecoEquivalentsEl.textContent) {
+    ecoEquivalentsEl.textContent += ` ${line}`;
+  }
+}
+
+function formatRelativeTime(iso) {
+  if (!iso) return "";
+  const t = Date.parse(iso);
+  if (!t) return "";
+  const diff = Date.now() - t;
+  const days = Math.floor(diff / (86400000));
+  if (days <= 0) return "· updated today";
+  if (days === 1) return "· updated 1d ago";
+  if (days < 14) return `· updated ${days}d ago`;
+  const weeks = Math.floor(days / 7);
+  if (weeks < 8) return `· updated ${weeks}w ago`;
+  return "";
+}
+
+async function refreshBackendStatus() {
+  if (!backendStatusEl) return;
+  backendStatusEl.textContent = "…";
+  backendStatusEl.className = "backend-status";
+
+  for (const url of HEALTH_ENDPOINTS) {
+    try {
+      const controller = new AbortController();
+      const id = setTimeout(() => controller.abort(), 1800);
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(id);
+      if (res.ok) {
+        backendStatusEl.textContent = "Backend";
+        backendStatusEl.title = "Local backend reachable";
+        return;
+      }
+    } catch (_e) {
+      // try next
+    }
+  }
+
+  backendStatusEl.textContent = "Offline";
+  backendStatusEl.className = "backend-status backend-status--offline";
+  backendStatusEl.title = "Start npm start in amazon-cartreader";
+}
+
+function applyDarkModeClass(enabled) {
+  document.documentElement.classList.toggle("dark", enabled);
+  darkModeToggleEl.setAttribute("aria-pressed", enabled ? "true" : "false");
+  darkModeToggleEl.textContent = enabled ? "Light" : "Dark";
+}
+
+async function toggleDarkMode() {
+  const next = !document.documentElement.classList.contains("dark");
+  applyDarkModeClass(next);
+  await chrome.storage.local.set({ [STORAGE_KEYS.darkModeUi]: next });
+}
+
+async function handleCopySummary() {
+  const lines = ["IntentCart — eco summary"];
+  if (currentEcoStats) {
+    lines.push(`Lifetime CO₂e (est.): ~${currentEcoStats.lifetimeCo2Kg} kg`);
+    lines.push(`Returns: ${currentEcoStats.returnCount} item lines (${Math.round((currentEcoStats.returnRate || 0) * 100)}%)`);
+  }
+  if (currentProfile) {
+    lines.push(`Orders indexed: ${currentProfile.orderCount || 0}`);
+  }
+
+  try {
+    await navigator.clipboard.writeText(lines.join("\n"));
+    dataPortabilityStatusEl.hidden = false;
+    dataPortabilityStatusEl.textContent = "Summary copied to clipboard.";
+  } catch (_e) {
+    dataPortabilityStatusEl.hidden = false;
+    dataPortabilityStatusEl.textContent = "Could not copy — select and copy manually.";
+  }
+}
+
+function setCartRiskBadgeFromItems(evaluatedItems) {
+  const hasHigh = Array.isArray(evaluatedItems) && evaluatedItems.some(
+    (it) => Number(it.riskProbability) >= 0.7
+  );
+  chrome.runtime.sendMessage({
+    type: "setCartRiskBadge",
+    text: hasHigh ? "!" : "",
+    color: "#b91c1c"
+  }).catch(() => {});
+}
+
+function renderEcoInsights() {
+  if (!ecoCategoryListEl || !ecoMonthlyListEl) {
+    return;
+  }
+
+  if (!currentEcoStats || !Array.isArray(currentEcoStats.categoryBreakdown)) {
+    if (ecoInsightsWrapEl) ecoInsightsWrapEl.hidden = true;
+    ecoCategoryListEl.innerHTML = "";
+    ecoMonthlyListEl.innerHTML = "";
+    return;
+  }
+
+  if (ecoInsightsWrapEl) ecoInsightsWrapEl.hidden = false;
+
+  const topCats = currentEcoStats.categoryBreakdown.slice(0, 5);
+  const maxCo2 = topCats.length ? Math.max(...topCats.map((c) => c.co2Kg || 0), 1) : 1;
+
+  ecoCategoryListEl.innerHTML = "";
+  for (const row of topCats) {
+    const li = document.createElement("li");
+    const label = document.createElement("span");
+    label.className = "eco-insights__cat";
+    label.textContent = row.category || "other";
+    const barWrap = document.createElement("div");
+    barWrap.className = "eco-insights__bar";
+    const fill = document.createElement("div");
+    fill.className = "eco-insights__bar-fill";
+    fill.style.width = `${Math.round((row.co2Kg / maxCo2) * 100)}%`;
+    barWrap.appendChild(fill);
+    const val = document.createElement("span");
+    val.className = "eco-insights__val";
+    val.textContent = `~${row.co2Kg} kg`;
+    li.appendChild(label);
+    li.appendChild(barWrap);
+    li.appendChild(val);
+    ecoCategoryListEl.appendChild(li);
+  }
+
+  ecoMonthlyListEl.innerHTML = "";
+  const monthly = Array.isArray(currentEcoStats.monthlyCo2ByMonth)
+    ? currentEcoStats.monthlyCo2ByMonth.slice(0, 6)
+    : [];
+
+  if (!monthly.length) {
+    const li = document.createElement("li");
+    li.textContent = "No dated orders in scan (add order dates for a monthly trend).";
+    ecoMonthlyListEl.appendChild(li);
+  } else {
+    const maxM = Math.max(...monthly.map((m) => m.co2Kg || 0), 1);
+    for (const row of monthly) {
+      const li = document.createElement("li");
+      const label = document.createElement("span");
+      label.className = "eco-insights__cat";
+      label.textContent = row.month;
+      const barWrap = document.createElement("div");
+      barWrap.className = "eco-insights__bar";
+      const fill = document.createElement("div");
+      fill.className = "eco-insights__bar-fill";
+      fill.style.width = `${Math.round((row.co2Kg / maxM) * 100)}%`;
+      barWrap.appendChild(fill);
+      const val = document.createElement("span");
+      val.className = "eco-insights__val";
+      val.textContent = `~${row.co2Kg} kg`;
+      li.appendChild(label);
+      li.appendChild(barWrap);
+      li.appendChild(val);
+      ecoMonthlyListEl.appendChild(li);
+    }
+  }
 }
 
 function setStateBadge(tone, label) {
@@ -183,6 +552,7 @@ function setStateBadge(tone, label) {
 async function loadCart(tab) {
   if (!tab || !tab.url || !isAmazonCartUrl(tab.url)) {
     cartSectionEl.hidden = true;
+    chrome.runtime.sendMessage({ type: "clearCartRiskBadge" }).catch(() => {});
     return;
   }
 
@@ -215,6 +585,7 @@ async function renderCart(data) {
 
   if (!items.length) {
     cartStatusEl.textContent = "Cart is empty.";
+    setCartRiskBadgeFromItems([]);
     return;
   }
 
@@ -224,8 +595,24 @@ async function renderCart(data) {
   const ecoScore = window.EcoEngine?.scoreCart(items, currentEcoStats);
 
   if (ecoScore) {
-    ecoGradeBadgeEl.textContent = `🌿 ${ecoScore.grade}`;
+    ecoGradeBadgeEl.textContent = ecoScore.grade;
     ecoGradeBadgeEl.className = `eco-grade eco-grade--${ecoScore.grade}`;
+
+    if (currentEcoStats && currentEcoStats.totalItems > 0) {
+      const meanPerItem = currentEcoStats.lifetimeCo2Kg / currentEcoStats.totalItems;
+      const expected = meanPerItem * items.length;
+      const cartCo2 = ecoScore.co2EstKg;
+      const ratio = expected > 0 ? cartCo2 / expected : 1;
+      if (ratio > 1.2) {
+        cartVsHistoryEl.textContent = `Heavier than your usual same-size basket (~${Math.round((ratio - 1) * 100)}% more est. CO₂e vs history).`;
+      } else if (ratio < 0.8) {
+        cartVsHistoryEl.textContent = "Lighter than your typical same-size order.";
+      } else {
+        cartVsHistoryEl.textContent = "Similar footprint to your typical order mix.";
+      }
+    } else {
+      cartVsHistoryEl.textContent = "";
+    }
 
     if (ecoScore.warnings.length) {
       ecoWarningsListEl.innerHTML = "";
@@ -236,7 +623,12 @@ async function renderCart(data) {
       }
       ecoTipEl.textContent = ecoScore.tip;
       ecoCartWarningsEl.hidden = false;
+    } else {
+      ecoCartWarningsEl.hidden = true;
     }
+  } else {
+    ecoGradeBadgeEl.className = "eco-grade hidden";
+    cartVsHistoryEl.textContent = "";
   }
 
   // Cart items
@@ -245,6 +637,7 @@ async function renderCart(data) {
     ? await window.ReturnRiskEngine.analyzeCartItems(items, profileForAnalysis, {})
     : [];
   const evaluatedItems = items.map((item, index) => evaluateCartItem(item, analyses[index]));
+  setCartRiskBadgeFromItems(evaluatedItems);
   cartItemsEl.innerHTML = "";
   for (const item of evaluatedItems) {
     cartItemsEl.appendChild(buildCartItemEl(item));
@@ -359,14 +752,19 @@ async function handleScrapeAll() {
   if (isBackgroundCrawlInProgress) return;
 
   const tab = await getActiveTab();
-  const startUrl = tab?.url && isAmazonOrderHistoryUrl(tab.url) ? tab.url : AMAZON_ORDERS_URL;
+  const y = new Date().getFullYear();
 
   setScrapeBusy(true);
   setStateBadge("scanning", "scanning…");
-  scraperStatusEl.textContent = "Starting background crawl across all order pages…";
+  scraperStatusEl.textContent = `Starting full-year crawl for ${y} and ${y - 1} (not Amazon's last-3-months view)…`;
 
   try {
-    const response = await sendRuntimeMessage({ type: "crawlAmazonOrders", startUrl, maxPages: BACKGROUND_CRAWL_MAX_PAGES });
+    const response = await sendRuntimeMessage({
+      type: "crawlAmazonOrders",
+      useYearFilters: true,
+      years: [y, y - 1],
+      maxPages: BACKGROUND_CRAWL_MAX_PAGES
+    });
 
     if (!response?.success) {
       throw new Error(response?.error || "Crawl failed.");
@@ -375,7 +773,10 @@ async function handleScrapeAll() {
     const records = Array.isArray(response.records) ? response.records : [];
     currentScrapedOrders = mergeOrders(currentScrapedOrders, records);
     await chrome.storage.local.set({ [STORAGE_KEYS.scrapedOrdersBuffer]: currentScrapedOrders });
-    await persistOrdersToBackend(records);
+    const ordersSynced = await persistOrdersToBackend(records);
+    ordersSyncMessage = ordersSynced
+      ? ""
+      : "Orders saved locally; backend could not sync (start the server on localhost:3000).";
 
     const added = records.length;
     const pages = response.pagesVisited;
@@ -419,7 +820,10 @@ async function handleScrapePage() {
 
     currentScrapedOrders = mergeOrders(currentScrapedOrders, payload.records);
     await chrome.storage.local.set({ [STORAGE_KEYS.scrapedOrdersBuffer]: currentScrapedOrders });
-    await persistOrdersToBackend(payload.records);
+    const ordersSynced = await persistOrdersToBackend(payload.records);
+    ordersSyncMessage = ordersSynced
+      ? ""
+      : "Orders saved locally; backend could not sync (start the server on localhost:3000).";
     scraperStatusEl.textContent = `Collected ${payload.records.length} items from this page.`;
     render(tab);
   } catch (err) {
@@ -436,6 +840,7 @@ async function handleBuild() {
 
 async function handleClear() {
   currentScrapedOrders = [];
+  ordersSyncMessage = "";
   await chrome.storage.local.remove(STORAGE_KEYS.scrapedOrdersBuffer);
   scraperStatusEl.textContent = "Cleared.";
   const tab = await getActiveTab();
@@ -446,6 +851,7 @@ async function handleRescan() {
   currentProfile = null;
   currentEcoStats = null;
   currentScrapedOrders = [];
+  ordersSyncMessage = "";
   manualPreferences = createEmptyManualPreferences();
   await chrome.storage.local.remove([
     STORAGE_KEYS.orderPreferenceProfile,
@@ -455,6 +861,129 @@ async function handleRescan() {
   ]);
   const tab = await getActiveTab();
   render(tab);
+}
+
+async function handleExportData() {
+  try {
+    const stored = await chrome.storage.local.get([
+      STORAGE_KEYS.orderPreferenceProfile,
+      STORAGE_KEYS.ecoStats,
+      STORAGE_KEYS.manualPreferences,
+      STORAGE_KEYS.scrapedOrdersBuffer,
+      STORAGE_KEYS.preferredShoeSize,
+      STORAGE_KEYS.darkModeUi
+    ]);
+
+    const payload = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      app: "IntentCart",
+      orderPreferenceProfile: stored[STORAGE_KEYS.orderPreferenceProfile] || null,
+      ecoStats: stored[STORAGE_KEYS.ecoStats] || null,
+      manualPreferences: stored[STORAGE_KEYS.manualPreferences] || null,
+      scrapedOrdersBuffer: stored[STORAGE_KEYS.scrapedOrdersBuffer] || [],
+      preferredShoeSize: stored[STORAGE_KEYS.preferredShoeSize] || "",
+      darkModeUi: Boolean(stored[STORAGE_KEYS.darkModeUi])
+    };
+
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `intentcart-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+
+    dataPortabilityStatusEl.hidden = false;
+    dataPortabilityStatusEl.textContent = "Export downloaded.";
+  } catch (err) {
+    dataPortabilityStatusEl.hidden = false;
+    dataPortabilityStatusEl.textContent = err && err.message ? err.message : "Export failed.";
+  }
+}
+
+async function handleImportData(event) {
+  const file = event.target.files && event.target.files[0];
+  importDataInputEl.value = "";
+  if (!file) {
+    return;
+  }
+
+  dataPortabilityStatusEl.hidden = false;
+
+  try {
+    const text = await file.text();
+    const data = JSON.parse(text);
+
+    if (!data || typeof data !== "object") {
+      throw new Error("Invalid file.");
+    }
+
+    const updates = {};
+
+    if (isValidProfile(data.orderPreferenceProfile)) {
+      updates[STORAGE_KEYS.orderPreferenceProfile] = data.orderPreferenceProfile;
+    }
+
+    if (data.ecoStats && typeof data.ecoStats === "object") {
+      updates[STORAGE_KEYS.ecoStats] = data.ecoStats;
+    }
+
+    if (data.manualPreferences && typeof data.manualPreferences === "object") {
+      updates[STORAGE_KEYS.manualPreferences] = normalizeManualPreferences(data.manualPreferences);
+    }
+
+    if (Array.isArray(data.scrapedOrdersBuffer)) {
+      updates[STORAGE_KEYS.scrapedOrdersBuffer] = data.scrapedOrdersBuffer;
+    }
+
+    if (data.preferredShoeSize != null && String(data.preferredShoeSize).trim()) {
+      updates[STORAGE_KEYS.preferredShoeSize] = normalizeSize(data.preferredShoeSize);
+    }
+
+    if (typeof data.darkModeUi === "boolean") {
+      updates[STORAGE_KEYS.darkModeUi] = data.darkModeUi;
+    }
+
+    if (Object.keys(updates).length === 0) {
+      throw new Error("No recognizable IntentCart data in file.");
+    }
+
+    await chrome.storage.local.set(updates);
+
+    if (updates[STORAGE_KEYS.orderPreferenceProfile]) {
+      currentProfile = updates[STORAGE_KEYS.orderPreferenceProfile];
+    }
+
+    if (Object.prototype.hasOwnProperty.call(updates, STORAGE_KEYS.ecoStats)) {
+      currentEcoStats = updates[STORAGE_KEYS.ecoStats];
+    }
+
+    if (Object.prototype.hasOwnProperty.call(updates, STORAGE_KEYS.scrapedOrdersBuffer)) {
+      currentScrapedOrders = updates[STORAGE_KEYS.scrapedOrdersBuffer];
+    }
+
+    if (updates[STORAGE_KEYS.manualPreferences]) {
+      manualPreferences = normalizeManualPreferences(updates[STORAGE_KEYS.manualPreferences]);
+    }
+
+    if (updates[STORAGE_KEYS.preferredShoeSize]) {
+      currentPreferredSize = normalizeSize(updates[STORAGE_KEYS.preferredShoeSize]) || DEFAULT_SHOE_SIZE;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(updates, STORAGE_KEYS.darkModeUi)) {
+      applyDarkModeClass(Boolean(updates[STORAGE_KEYS.darkModeUi]));
+    }
+
+    dataPortabilityStatusEl.textContent = "Import complete.";
+    ordersSyncMessage = "";
+
+    const tab = await getActiveTab();
+    render(tab);
+    await loadCart(tab);
+  } catch (err) {
+    dataPortabilityStatusEl.textContent = err && err.message ? err.message : "Import failed.";
+  }
 }
 
 // ── Build profile ────────────────────────────────────────────────────────────
@@ -526,11 +1055,22 @@ async function loadAiRecommendation() {
 
   aiRecLoadingEl.hidden = false;
   aiRecPanelEl.hidden = true;
+  aiRecErrorEl.hidden = true;
+  aiRecErrorEl.textContent = "";
 
   try {
-    const rec = await window.EcoEngine.getAiRecommendation(currentProfile, currentEcoStats);
+    let rec = await fetchBackendAiRecommendation(currentProfile, currentEcoStats);
 
-    if (!rec) return;
+    // Direct Gemini in the popup when no backend (or backend unreachable) and key is in storage
+    if (!rec) {
+      rec = await window.EcoEngine.getAiRecommendation(currentProfile, currentEcoStats);
+    }
+
+    if (!rec) {
+      aiRecErrorEl.textContent = "AI tips unavailable — no recommendation returned.";
+      aiRecErrorEl.hidden = false;
+      return;
+    }
 
     aiRecTextEl.textContent = rec.summary || "";
     aiTipsListEl.innerHTML = "";
@@ -542,11 +1082,67 @@ async function loadAiRecommendation() {
     }
 
     aiRecPanelEl.hidden = false;
-  } catch (_err) {
-    // AI unavailable — show nothing, don't fake it
+  } catch (err) {
+    const detail = err && err.message ? String(err.message) : "";
+    aiRecErrorEl.textContent = detail
+      ? `AI tips unavailable: ${detail}`
+      : "AI tips unavailable. Set GEMINI_API_KEY in amazon-cartreader/.env, restart the backend (npm start), reload the extension, or save geminiApiKey in extension storage.";
+    aiRecErrorEl.hidden = false;
   } finally {
     aiRecLoadingEl.hidden = true;
   }
+}
+
+async function fetchBackendAiRecommendation(profile, ecoStats) {
+  let stored = {};
+  try {
+    stored = await chrome.storage.local.get("geminiApiKey");
+  } catch (_e) {
+    stored = {};
+  }
+  const runtimeApiKey = typeof stored.geminiApiKey === "string" ? stored.geminiApiKey.trim() : "";
+  const payload = JSON.stringify({ profile, ecoStats, runtimeApiKey });
+
+  const bases = HEALTH_ENDPOINTS.map((u) => u.replace("/api/health", ""));
+  const httpStatuses = [];
+
+  for (const base of bases) {
+    let res;
+    try {
+      res = await fetch(`${base}/api/ai-recommendation`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload
+      });
+    } catch (_e) {
+      continue;
+    }
+
+    httpStatuses.push(res.status);
+    const data = await res.json().catch(() => ({}));
+
+    if (res.ok) {
+      if (data && (data.summary || (Array.isArray(data.tips) && data.tips.length))) {
+        return data;
+      }
+      throw new Error(data.error || "Backend returned an empty AI recommendation.");
+    }
+
+    if (res.status === 404) {
+      continue;
+    }
+
+    const msg = data && data.error ? data.error : `HTTP ${res.status}`;
+    throw new Error(msg);
+  }
+
+  if (httpStatuses.length > 0 && httpStatuses.every((s) => s === 404)) {
+    throw new Error(
+      "Backend is running an old build without /api/ai-recommendation. Stop it and run npm start again from amazon-cartreader."
+    );
+  }
+
+  return null;
 }
 
 // ── Background crawl message handler ─────────────────────────────────────────
@@ -677,9 +1273,11 @@ function renderManualPreferencePrompt() {
 
   if (!missing.length) {
     manualPreferencesPanelEl.hidden = true;
+    if (manualPreferencesWrapEl) manualPreferencesWrapEl.hidden = true;
     return;
   }
 
+  if (manualPreferencesWrapEl) manualPreferencesWrapEl.hidden = false;
   manualPreferencesPanelEl.hidden = false;
   manualPreferencesMissingEl.textContent = `Missing from order history: ${missing.join(", ")}. Add a quick hint to improve cart warnings.`;
 }
