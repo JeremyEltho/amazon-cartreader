@@ -22,6 +22,8 @@
   ];
   const RESPONSE_COLLECTION_KEYS = ["items", "orders", "records", "data"];
   const TOP_ENTRY_LIMIT = 5;
+  /** Multiplier for colors/sizes/brands/etc. when an item was returned — keeps preferences aligned with kept items. */
+  const RETURNED_ITEM_PREFERENCE_WEIGHT = 0.25;
 
   const COLOR_RULES = [
     createRule("black", [/\bblack\b/i, /\bjet black\b/i]),
@@ -66,6 +68,9 @@
   ];
 
   const CATEGORY_RULES = [
+    createRule("electronics", [/\b(headphone|earbud|earbuds|speaker|charger|cable|keyboard|mouse|monitor|laptop|tablet|router|webcam|web cam|usb hub|power strip)\b/i]),
+    createRule("books", [/\b(paperback|hardcover|hard cover|kindle|ebook|e-book|textbook|audiobook)\b/i, /\b(graphic novel|manga)\b/i]),
+    createRule("pets", [/\b(dog food|cat food|cat litter|pet food|pet treat|dog treat|cat treat|aquarium)\b/i]),
     createRule("shoes", [/\bshoe\b/i, /\bshoes\b/i, /\bsneaker\b/i, /\bboot\b/i, /\bsandal\b/i, /\bloafer\b/i]),
     createRule("skincare", [/\bface wash\b/i, /\bcleanser\b/i, /\bserum\b/i, /\bmoisturizer\b/i, /\bskincare\b/i, /\bface cream\b/i]),
     createRule("protein bars", [/\bprotein bar\b/i, /\bprotein bars\b/i]),
@@ -551,6 +556,7 @@
     const signature = buildProductSignature(item.productTitle, category);
     const variantSignature = buildVariantSignature(item);
     const isConsumable = detectConsumableItem(category, item.productTitle, item.variantText);
+    const brandResolved = item.brand || inferBrandFromTitle(item.productTitle);
 
     return {
       orderId: item.orderId,
@@ -558,7 +564,7 @@
       productTitle: item.productTitle,
       asin: item.asin,
       category,
-      brand: item.brand || "",
+      brand: brandResolved || "",
       variantText: item.variantText,
       quantity: item.quantity,
       unitPrice: item.unitPrice,
@@ -722,6 +728,78 @@
     return matches[0] || "";
   }
 
+  const BRAND_TITLE_SKIP = new Set([
+    "amazon", "pack", "set", "new", "the", "brand", "replacement", "compatible", "official"
+  ]);
+
+  const BRAND_COLOR_SIZE_STOP = new Set([
+    "black", "white", "blue", "red", "green", "gray", "grey", "small", "medium", "large", "xl", "xxl", "xs"
+  ]);
+
+  /**
+   * Conservative brand guess when the scraper did not populate brand — prefer empty over wrong.
+   */
+  function inferBrandFromTitle(productTitle) {
+    if (!productTitle || typeof productTitle !== "string") {
+      return "";
+    }
+
+    const trimmed = productTitle.trim();
+    if (!trimmed) {
+      return "";
+    }
+
+    const byMatch = trimmed.match(/\bby\s+([A-Za-z0-9][A-Za-z0-9&\-\.'’]{1,36})\b/);
+    if (byMatch && byMatch[1]) {
+      const cand = sanitizeFacetValue(byMatch[1]);
+      if (cand && cand.length >= 2 && !BRAND_TITLE_SKIP.has(cand)) {
+        return cand;
+      }
+    }
+
+    const parts = trimmed.split(/\s*[:\-|–—]\s+/);
+    if (parts.length >= 2) {
+      const left = parts[0].trim();
+      const firstWord = left.split(/\s+/)[0] || "";
+      if (
+        firstWord.length >= 2
+        && /^[A-Z0-9]/i.test(firstWord)
+        && !BRAND_TITLE_SKIP.has(sanitizeFacetValue(firstWord))
+        && !BRAND_COLOR_SIZE_STOP.has(sanitizeFacetValue(firstWord))
+      ) {
+        const slice = left.split(/\s+/).slice(0, 2).join(" ");
+        const normalized = sanitizeFacetValue(slice);
+        if (normalized && normalized.length >= 2 && normalized.length <= 40) {
+          return normalized;
+        }
+      }
+    }
+
+    const words = trimmed.split(/\s+/).filter(Boolean);
+    for (let i = 0; i < Math.min(4, words.length); i += 1) {
+      const w = words[i];
+      if (!/^[A-Z][a-zA-Z0-9&]{1,20}$/.test(w)) {
+        continue;
+      }
+
+      const low = w.toLowerCase();
+      if (BRAND_TITLE_SKIP.has(low) || BRAND_COLOR_SIZE_STOP.has(low)) {
+        continue;
+      }
+
+      if (i + 1 < words.length && /^[A-Z][a-z]+/.test(words[i + 1])) {
+        const two = sanitizeFacetValue(`${w} ${words[i + 1]}`);
+        if (two && two.length <= 40) {
+          return two;
+        }
+      }
+
+      return sanitizeFacetValue(w);
+    }
+
+    return "";
+  }
+
   function derivePriceBucket(unitPrice) {
     if (typeof unitPrice !== "number" || Number.isNaN(unitPrice)) {
       return "unknown";
@@ -786,7 +864,7 @@
     };
 
     for (const item of normalizedItems) {
-      const weight = item.quantity;
+      const weight = preferenceWeight(item);
 
       incrementEntries(aggregates.colors, item.colors, weight);
       incrementEntries(aggregates.sizes, item.sizes, weight);
@@ -814,6 +892,11 @@
     return aggregates;
   }
 
+  function preferenceWeight(item) {
+    const q = item.quantity || 1;
+    return item.returned ? q * RETURNED_ITEM_PREFERENCE_WEIGHT : q;
+  }
+
   function buildTopSizesByCategory(normalizedItems) {
     const categoryMaps = new Map();
 
@@ -826,7 +909,7 @@
         categoryMaps.set(item.sizeCategory, new Map());
       }
 
-      incrementValue(categoryMaps.get(item.sizeCategory), item.primarySize, item.quantity);
+      incrementValue(categoryMaps.get(item.sizeCategory), item.primarySize, preferenceWeight(item));
     }
 
     const output = {};
@@ -859,9 +942,11 @@
       const timestamp = item.purchaseTimestamp || 0;
       const ageDays = timestamp > 0 ? Math.max(0, (now - timestamp) / (1000 * 60 * 60 * 24)) : 365;
       const recencyWeight = Math.max(0.1, 1 - (ageDays / 365));
+      const w = preferenceWeight(item);
+      const qty = Math.max(1, item.quantity);
 
-      entry.count += item.quantity;
-      entry.recencyScore += recencyWeight;
+      entry.count += w;
+      entry.recencyScore += recencyWeight * Math.min(1, w / qty);
       entry.lastPurchasedAt = Math.max(entry.lastPurchasedAt, timestamp);
     }
 

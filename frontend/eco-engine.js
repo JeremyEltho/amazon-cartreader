@@ -1,10 +1,15 @@
 // eco-engine.js — EcoCart sustainability engine + Gemini AI recommendations
 // Exported as window.EcoEngine
+// Depends: shared-gemini-config.js (INTENTCART_GEMINI_MODEL_CANDIDATES)
 
 (function () {
   "use strict";
 
-  const GEMINI_MODEL = "gemini-2.0-flash";
+  const GEMINI_MODEL_CANDIDATES = Array.isArray(
+    typeof window !== "undefined" && window.INTENTCART_GEMINI_MODEL_CANDIDATES
+  )
+    ? Array.from(window.INTENTCART_GEMINI_MODEL_CANDIDATES)
+    : ["gemini-2.5-flash-lite", "gemini-2.5-flash"];
 
   // kg CO2e per item, by category (lifecycle assessment averages)
   const CO2_BY_CATEGORY = {
@@ -130,6 +135,10 @@
       .map(([category, d]) => ({ category, co2Kg: round(d.co2Kg), count: d.count }))
       .sort((a, b) => b.co2Kg - a.co2Kg);
 
+    const monthlyCo2ByMonth = Object.entries(monthlyTotals)
+      .map(([month, co2Kg]) => ({ month, co2Kg: round(co2Kg) }))
+      .sort((a, b) => (a.month < b.month ? 1 : a.month > b.month ? -1 : 0));
+
     const returnRateByCategory = {};
     for (const [cat, d] of Object.entries(returnsByCategory)) {
       returnRateByCategory[cat] = d.total > 0 ? d.returned / d.total : 0;
@@ -143,6 +152,7 @@
       returnCo2Kg: round(returnCo2Kg),
       returnRate: totalItems > 0 ? Math.round((returnCount / totalItems) * 1000) / 1000 : 0,
       categoryBreakdown,
+      monthlyCo2ByMonth,
       returnRateByCategory
     };
   }
@@ -205,6 +215,91 @@
     return { grade, co2EstKg, warnings, tip: tips[grade] };
   }
 
+  // ── JSON from Gemini (same idea as backend extractFirstJson) ────────────────
+
+  function extractFirstJson(text) {
+    const stripped = String(text || "")
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```\s*$/i, "")
+      .trim();
+
+    try {
+      return JSON.parse(stripped);
+    } catch (_e) {
+      // Fall through
+    }
+
+    const start = stripped.indexOf("{");
+    const end = stripped.lastIndexOf("}");
+
+    if (start !== -1 && end > start) {
+      return JSON.parse(stripped.slice(start, end + 1));
+    }
+
+    throw new Error("No JSON object found in Gemini response.");
+  }
+
+  function normalizeAiRecJson(raw) {
+    if (!raw || typeof raw !== "object") {
+      return { summary: "", tips: [] };
+    }
+
+    const summary = typeof raw.summary === "string" ? raw.summary.trim() : "";
+    const tips = Array.isArray(raw.tips)
+      ? raw.tips.map((t) => String(t || "").trim()).filter(Boolean).slice(0, 5)
+      : [];
+
+    return { summary, tips };
+  }
+
+  async function requestGeminiGenerateJson(apiKey, prompt, maxOutputTokens) {
+    const queue = GEMINI_MODEL_CANDIDATES.slice();
+    const attempted = [];
+    let lastError = new Error("No Gemini models configured.");
+
+    while (queue.length) {
+      const model = queue.shift();
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+      try {
+        const response = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0.3, maxOutputTokens: maxOutputTokens || 300 }
+          })
+        });
+
+        if (!response.ok) {
+          const errText = await response.text().catch(() => "");
+          let message = `HTTP ${response.status}`;
+          try {
+            const j = JSON.parse(errText);
+            if (j.error && j.error.message) message = j.error.message;
+          } catch (_e) {
+            if (errText) message = errText.slice(0, 200);
+          }
+          throw new Error(message);
+        }
+
+        const data = await response.json();
+        const text = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
+
+        if (!text) {
+          throw new Error("Gemini returned no content text.");
+        }
+
+        return extractFirstJson(text);
+      } catch (error) {
+        attempted.push(`${model}: ${error && error.message ? error.message : error}`);
+        lastError = error instanceof Error ? error : new Error(String(error));
+      }
+    }
+
+    throw new Error(`All Gemini models failed. ${attempted.join(" | ")}`);
+  }
+
   // ── Gemini AI recommendation ────────────────────────────────────────────────
 
   async function getAiRecommendation(profile, ecoStats) {
@@ -236,25 +331,8 @@ Respond with ONLY valid JSON, no markdown:
       throw new Error("Gemini API key is not configured.");
     }
 
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiApiKey)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.3, maxOutputTokens: 300 }
-      })
-    });
-
-    if (!response.ok) {
-      throw new Error(`Gemini API error: ${response.status}`);
-    }
-
-    const data = await response.json();
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
-
-    // Strip markdown code fences if present
-    const cleaned = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
-    return JSON.parse(cleaned);
+    const json = await requestGeminiGenerateJson(geminiApiKey, prompt, 300);
+    return normalizeAiRecJson(json);
   }
 
   async function getGeminiApiKey() {
