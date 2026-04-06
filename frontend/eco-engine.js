@@ -5,10 +5,12 @@
 (function () {
   "use strict";
 
+  const root = typeof globalThis !== "undefined" ? globalThis : typeof window !== "undefined" ? window : self;
+
   const GEMINI_MODEL_CANDIDATES = Array.isArray(
-    typeof window !== "undefined" && window.INTENTCART_GEMINI_MODEL_CANDIDATES
+    root && root.INTENTCART_GEMINI_MODEL_CANDIDATES
   )
-    ? Array.from(window.INTENTCART_GEMINI_MODEL_CANDIDATES)
+    ? Array.from(root.INTENTCART_GEMINI_MODEL_CANDIDATES)
     : ["gemini-2.5-flash-lite", "gemini-2.5-flash"];
 
   // kg CO2e per item, by category (lifecycle assessment averages)
@@ -336,8 +338,8 @@ Respond with ONLY valid JSON, no markdown:
   }
 
   async function getGeminiApiKey() {
-    const runtimeKey = typeof window.ECOCART_GEMINI_API_KEY === "string"
-      ? window.ECOCART_GEMINI_API_KEY.trim()
+    const runtimeKey = typeof root.ECOCART_GEMINI_API_KEY === "string"
+      ? root.ECOCART_GEMINI_API_KEY.trim()
       : "";
 
     if (runtimeKey) {
@@ -372,7 +374,7 @@ Respond with ONLY valid JSON, no markdown:
     return round(getCo2(category));
   }
 
-  window.EcoEngine = {
+  root.EcoEngine = {
     computeEcoStats,
     scoreCart,
     getAiRecommendation,

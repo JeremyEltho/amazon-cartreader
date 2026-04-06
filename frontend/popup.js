@@ -11,6 +11,7 @@ const scraperPanelEl     = document.getElementById("scraper-panel");
 const scraperStatusEl    = document.getElementById("scraper-status");
 const scraperCountEl     = document.getElementById("scraper-count");
 const scrapeAllBtnEl     = document.getElementById("scrape-all-btn");
+const scrapeViewAllBtnEl = document.getElementById("scrape-view-all-btn");
 const scrapePageBtnEl    = document.getElementById("scrape-page-btn");
 const buildBtnEl         = document.getElementById("build-btn");
 const clearBtnEl         = document.getElementById("clear-btn");
@@ -98,6 +99,24 @@ const TREE_CO2_KG_PER_YEAR = 22;
 const DEFAULT_SHOE_SIZE = "9";
 /** Per calendar year when using full-year filters (background caps at 80). */
 const BACKGROUND_CRAWL_MAX_PAGES = 80;
+/** Earliest year included in "scan all" profile builds (Amazon year filters, not 3‑month view). */
+const PROFILE_SCRAPE_START_YEAR = 2025;
+
+/**
+ * Calendar years to crawl (newest first): from current year down through PROFILE_SCRAPE_START_YEAR.
+ * Before 2025, falls back to the current year only so the scraper still runs.
+ */
+function getProfileScrapeYears() {
+  const now = new Date().getFullYear();
+  if (now < PROFILE_SCRAPE_START_YEAR) {
+    return [now];
+  }
+  const years = [];
+  for (let y = now; y >= PROFILE_SCRAPE_START_YEAR; y -= 1) {
+    years.push(y);
+  }
+  return years;
+}
 
 function getAmazonOrdersUrlForYear(year) {
   const u = new URL("https://www.amazon.com/your-orders/orders");
@@ -129,6 +148,7 @@ document.addEventListener("DOMContentLoaded", init);
 async function init() {
   applyAmazonOrderLinkHrefs();
   scrapeAllBtnEl.addEventListener("click", handleScrapeAll);
+  if (scrapeViewAllBtnEl) scrapeViewAllBtnEl.addEventListener("click", handleScrapeThisViewAllPages);
   scrapePageBtnEl.addEventListener("click", handleScrapePage);
   buildBtnEl.addEventListener("click", handleBuild);
   clearBtnEl.addEventListener("click", handleClear);
@@ -857,7 +877,6 @@ function evaluateCartItem(item, analysis) {
     recommendation: finalRisk ? finalRisk.recommended_action : "keep",
     reason: finalRisk ? finalRisk.primary_reason : "none",
     explanation: summaryText,
-    sustainabilityMessage: finalRisk ? finalRisk.sustainability_message : "",
     sustainability: finalRisk ? finalRisk.sustainability : null,
     confidence: finalRisk && finalRisk.confidence ? finalRisk.confidence : "medium",
     confidenceReason: finalRisk && finalRisk.confidence_reason ? finalRisk.confidence_reason : "",
@@ -910,13 +929,6 @@ function buildCartItemEl(item) {
     li.appendChild(advice);
   }
 
-  if (item.sustainabilityMessage) {
-    const sustainability = document.createElement("p");
-    sustainability.className = "cart-item__sustainability";
-    sustainability.textContent = item.sustainabilityMessage;
-    li.appendChild(sustainability);
-  }
-
   const whyText = [item.whyMatters, item.confidenceReason].filter(Boolean).join(" ");
   if (whyText) {
     const details = document.createElement("details");
@@ -941,23 +953,45 @@ function makePill(text, tone) {
   return span;
 }
 
+/** Reload orders + profile after background crawl persisted and built profile (avoids stale merge vs chrome.storage). */
+async function refreshScrapeAndProfileFromStorage() {
+  const stored = await chrome.storage.local.get([
+    STORAGE_KEYS.scrapedOrdersBuffer,
+    STORAGE_KEYS.orderPreferenceProfile,
+    STORAGE_KEYS.ecoStats
+  ]);
+  currentScrapedOrders = Array.isArray(stored[STORAGE_KEYS.scrapedOrdersBuffer])
+    ? stored[STORAGE_KEYS.scrapedOrdersBuffer]
+    : [];
+  currentProfile = isValidProfile(stored[STORAGE_KEYS.orderPreferenceProfile])
+    ? stored[STORAGE_KEYS.orderPreferenceProfile]
+    : null;
+  currentEcoStats = stored[STORAGE_KEYS.ecoStats] || null;
+}
+
 // ── Scrape handlers ──────────────────────────────────────────────────────────
 
-async function handleScrapeAll() {
+async function handleScrapeThisViewAllPages() {
   if (isBackgroundCrawlInProgress) return;
 
   const tab = await getActiveTab();
-  const y = new Date().getFullYear();
+  if (!tab?.id) return;
+
+  if (!isAmazonOrderHistoryUrl(tab.url)) {
+    scraperStatusEl.textContent = "Open your Amazon order history in this tab first, pick a year or range, then click again.";
+    return;
+  }
 
   setScrapeBusy(true);
   setStateBadge("scanning", "scanning…");
-  scraperStatusEl.textContent = `Starting full-year crawl for ${y} and ${y - 1} (not Amazon's last-3-months view)…`;
+  scraperStatusEl.textContent = "Scanning all pages in this view…";
 
   try {
     const response = await sendRuntimeMessage({
       type: "crawlAmazonOrders",
-      useYearFilters: true,
-      years: [y, y - 1],
+      useYearFilters: false,
+      useActiveTab: true,
+      tabId: tab.id,
       maxPages: BACKGROUND_CRAWL_MAX_PAGES
     });
 
@@ -966,22 +1000,93 @@ async function handleScrapeAll() {
     }
 
     const records = Array.isArray(response.records) ? response.records : [];
-    currentScrapedOrders = mergeOrders(currentScrapedOrders, records);
-    await chrome.storage.local.set({ [STORAGE_KEYS.scrapedOrdersBuffer]: currentScrapedOrders });
-    const ordersSynced = await persistOrdersToBackend(records);
-    ordersSyncMessage = ordersSynced
-      ? ""
-      : "Orders saved locally; backend could not sync (start the server on localhost:3000).";
-
-    const added = records.length;
     const pages = response.pagesVisited;
-    scraperStatusEl.textContent = `Collected ${added} items from ${pages} page${pages === 1 ? "" : "s"}. Click Build to create your eco profile.`;
 
-    render(tab);
+    if (response.profileBuilt) {
+      await refreshScrapeAndProfileFromStorage();
+      profileSyncMessage = "Profile saved locally (backend sync attempted from background).";
+      ordersSyncMessage = "";
+      scraperStatusEl.textContent = `Indexed ${records.length} item${records.length === 1 ? "" : "s"} from ${pages} page${pages === 1 ? "" : "s"}. Profile updated automatically.`;
+      setStateBadge("ready", "profile ready");
+      render(tab);
+      renderEcoProfile();
+      await loadAiRecommendation();
+    } else {
+      currentScrapedOrders = mergeOrders(currentScrapedOrders, records);
+      await chrome.storage.local.set({ [STORAGE_KEYS.scrapedOrdersBuffer]: currentScrapedOrders });
+      const ordersSynced = await persistOrdersToBackend(records);
+      ordersSyncMessage = ordersSynced
+        ? ""
+        : "Orders saved locally; backend could not sync (start the server on localhost:3000).";
 
-    // Auto-build if we got records
-    if (currentScrapedOrders.length) {
-      await buildProfile(`Scanned ${pages} page${pages === 1 ? "" : "s"}, ${currentScrapedOrders.length} items indexed.`);
+      scraperStatusEl.textContent = `Collected ${records.length} items from ${pages} page${pages === 1 ? "" : "s"}. Click Build to create your eco profile.`;
+
+      render(tab);
+
+      if (currentScrapedOrders.length) {
+        await buildProfile(`Scanned ${pages} page${pages === 1 ? "" : "s"}, ${currentScrapedOrders.length} items indexed.`);
+      }
+    }
+  } catch (err) {
+    scraperStatusEl.textContent = err?.message || "Crawl failed.";
+    setStateBadge("error", "error");
+  } finally {
+    setScrapeBusy(false);
+  }
+}
+
+async function handleScrapeAll() {
+  if (isBackgroundCrawlInProgress) return;
+
+  const tab = await getActiveTab();
+  const years = getProfileScrapeYears();
+  const yearLabel = years.length > 2
+    ? `${years[years.length - 1]}–${years[0]}`
+    : years.join(" and ");
+
+  setScrapeBusy(true);
+  setStateBadge("scanning", "scanning…");
+  scraperStatusEl.textContent = `Starting year-filtered crawl (${yearLabel}, not last 3 months)…`;
+
+  try {
+    const response = await sendRuntimeMessage({
+      type: "crawlAmazonOrders",
+      useYearFilters: true,
+      years,
+      maxPages: BACKGROUND_CRAWL_MAX_PAGES
+    });
+
+    if (!response?.success) {
+      throw new Error(response?.error || "Crawl failed.");
+    }
+
+    const records = Array.isArray(response.records) ? response.records : [];
+    const pages = response.pagesVisited;
+
+    if (response.profileBuilt) {
+      await refreshScrapeAndProfileFromStorage();
+      profileSyncMessage = "Profile saved locally (backend sync attempted from background).";
+      ordersSyncMessage = "";
+      scraperStatusEl.textContent = `Indexed ${records.length} item${records.length === 1 ? "" : "s"} from ${pages} page${pages === 1 ? "" : "s"}. Profile updated automatically.`;
+      setStateBadge("ready", "profile ready");
+      render(tab);
+      renderEcoProfile();
+      await loadAiRecommendation();
+    } else {
+      currentScrapedOrders = mergeOrders(currentScrapedOrders, records);
+      await chrome.storage.local.set({ [STORAGE_KEYS.scrapedOrdersBuffer]: currentScrapedOrders });
+      const ordersSynced = await persistOrdersToBackend(records);
+      ordersSyncMessage = ordersSynced
+        ? ""
+        : "Orders saved locally; backend could not sync (start the server on localhost:3000).";
+
+      scraperStatusEl.textContent = `Collected ${records.length} items from ${pages} page${pages === 1 ? "" : "s"}. Click Build to create your eco profile.`;
+
+      render(tab);
+
+      if (currentScrapedOrders.length) {
+        await buildProfile(`Scanned ${pages} page${pages === 1 ? "" : "s"}, ${currentScrapedOrders.length} items indexed.`);
+      }
     }
   } catch (err) {
     scraperStatusEl.textContent = err?.message || "Crawl failed.";
@@ -1371,6 +1476,7 @@ function handleRuntimeMessage(message) {
 function setScrapeBusy(busy) {
   isBackgroundCrawlInProgress = busy;
   scrapeAllBtnEl.disabled = busy;
+  if (scrapeViewAllBtnEl) scrapeViewAllBtnEl.disabled = busy;
   scrapePageBtnEl.disabled = busy;
   buildBtnEl.disabled = busy;
 }

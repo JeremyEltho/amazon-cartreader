@@ -262,11 +262,18 @@
       const batchDecisions = await requestBatchCartReasoning(batchPayload, options);
       return items.map((rawItem, i) => {
         const aiDecision = batchDecisions[i] || null;
+        const ci = cartItems[i];
+        const merged = mergeWithReasoning(aiDecision, null);
         return {
           rawItem,
-          cartItem: cartItems[i],
+          cartItem: ci,
           aiDecision,
-          final: mergeWithReasoning(aiDecision, null)
+          final: applyDeterministicFootwearSizeSummary(merged, profile || {}, {
+            title: ci && ci.title,
+            selectedSize: ci && ci.sizeText,
+            sizeText: ci && ci.sizeText,
+            variationText: ci && ci.variationText
+          })
         };
       });
     } catch (error) {
@@ -285,10 +292,15 @@
 
     try {
       const aiDecision = await requestGeminiReasoning(payload, options);
+      const merged = mergeWithReasoning(aiDecision, null);
       return {
         productPage,
         aiDecision,
-        final: mergeWithReasoning(aiDecision, null)
+        final: applyDeterministicFootwearSizeSummary(merged, profile || {}, {
+          title: productPage.title,
+          selectedSize: productPage.selectedSize,
+          selectedVariantInfo: productPage.selectedVariantInfo
+        })
       };
     } catch (error) {
       return {
@@ -438,7 +450,7 @@
         "For EACH item in cart_items, return one risk analysis object.",
         "Use only evidence in the JSON input. No outside product knowledge.",
         "product fields are raw visible strings from Amazon cart rows.",
-        "Rules: flag size_mismatch when size differs from user's usual. Shoes: 2+ full sizes apart = high. Tops: letter sizes 2+ steps (e.g. S vs L) = high. Pants: waist or inseam 4+ inches off = high. Half-steps (9 vs 9.5) or one letter (S vs M) = moderate unless text shows a huge gap.",
+        "Rules: flag size_mismatch when size differs from user's usual. Shoes: 2+ full sizes apart = high — count US sizes numerically (4 vs 10 = six sizes, not two). Tops: letter sizes 2+ steps (e.g. S vs L) = high. Pants: waist or inseam 4+ inches off = high. Half-steps (9 vs 9.5) or one letter (S vs M) = moderate unless text shows a huge gap.",
         "Keep summary, action, and sustainability each under 130 characters — one short sentence each, no bullets.",
         "Input JSON:",
         JSON.stringify(batchPayload),
@@ -561,6 +573,7 @@
         "11. If the usual size and selected size are far apart and the page also says runs large or size down, that should usually produce at least moderate return risk",
         "12. If user_profile.possibleDuplicates shows an exact recent non-consumable duplicate, accidental_order_probability should usually be at least 0.65 unless the page data suggests an intentional variant change",
         "13. If fit snippets conflict (e.g. true to size in one place vs reviewers saying size down elsewhere), weigh review text and the selected size together; do not assign high risk for a single half-size step from usual unless reviews clearly signal runs large/small for this product.",
+        "14. Footwear: compare numeric US sizes from user_profile and product_page. State the exact gap (e.g. usual US 4 vs selected US 10 = six full sizes larger). Never say 'two sizes' unless the numeric difference is 2.0 full sizes.",
         "Size-based risk rules (apply strictly):",
         "- If user has a known usual size for this category and the selected size matches → low risk from size",
         "- If selected size differs slightly (e.g. 9 vs 9.5, S vs M, 32x30 vs 32x32) → moderate risk, tag size_mismatch",
@@ -1016,7 +1029,8 @@
       : pr === "duplicate_order"
         ? "Duplicate buys increase unnecessary shipments and waste when one order would do."
         : "Reviewing fit and intent before checkout cuts avoidable returns.";
-    if (sus && hint) return truncateUiText(`${sus} ${hint}`, 280);
+    // sustainability_message is not shown in UI; keep "Why this matters" to the concrete impact line only.
+    if (sus) return truncateUiText(hint, 280);
     return truncateUiText(sus || hint, 280);
   }
 
@@ -1037,10 +1051,8 @@
         : describeReasoningFailure(error),
       recommended_action: reasoning ? reasoning.recommended_action : "confirm_order",
       warning_messages: warningMessages,
-      sustainability_message: truncateUiText(
-        reasoning && reasoning.sustainability_message ? reasoning.sustainability_message : "",
-        140
-      ),
+      // Do not surface model "sustainability" one-liners (generic boilerplate); impact stays in why_matters.
+      sustainability_message: "",
       risk_level: reasoning && reasoning.risk_level
         ? reasoning.risk_level
         : finalReturn >= 0.7 ? "high" : finalReturn >= 0.45 ? "moderate" : "low",
@@ -1068,6 +1080,75 @@
         message: ""
       }
     };
+  }
+
+  function parseUsShoeSizeNumeric(text) {
+    if (text == null || typeof text !== "string") return null;
+    const s = String(text).replace(/,/g, ".").trim();
+    if (!s) return null;
+    const re = /\b(\d{1,2}(?:\.\d)?)\b/g;
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      const v = parseFloat(m[1]);
+      if (Number.isFinite(v) && v >= 3 && v <= 16) {
+        return v;
+      }
+    }
+    return null;
+  }
+
+  function isLikelyFootwearContext(title) {
+    return /\b(shoe|sneaker|boot|sandal|cleat|footwear)\b/i.test(sanitizeText(title || ""));
+  }
+
+  /**
+   * Overrides model copy when US shoe sizes are known — e.g. 4 vs 10 is six full sizes, not "two sizes".
+   */
+  function applyDeterministicFootwearSizeSummary(merged, profile, ctx) {
+    if (!merged || typeof merged !== "object") return merged;
+    const tags = Array.isArray(merged.tags) ? merged.tags : [];
+    const mismatch = merged.primary_reason === "size_mismatch" || tags.includes("size_mismatch");
+    if (!mismatch) return merged;
+
+    if (!ctx || !isLikelyFootwearContext(ctx.title)) return merged;
+
+    const shoes = profile && profile.topSizesByCategory && profile.topSizesByCategory.shoes;
+    const usualFromProfile = Array.isArray(shoes) && shoes[0] && shoes[0].value ? String(shoes[0].value) : "";
+    const usualFromPreferred = profile && (profile.preferredShoeSize || profile.preferred_shoe_size);
+    const usual = parseUsShoeSizeNumeric(usualFromProfile || String(usualFromPreferred || ""));
+
+    const selectedStr = [
+      ctx.selectedSize,
+      ctx.sizeText,
+      ctx.variationText,
+      ctx.selectedVariantInfo
+    ].filter(Boolean).join(" ");
+    const selected = parseUsShoeSizeNumeric(selectedStr);
+
+    if (usual == null || selected == null) return merged;
+
+    const gap = Math.abs(selected - usual);
+    if (gap < 0.5) return merged;
+
+    const nFull = Math.round(gap * 2) / 2;
+    let line;
+    if (nFull % 1 === 0) {
+      const n = Math.round(nFull);
+      if (selected > usual) {
+        line = `US ${selected} is ${n} full size${n === 1 ? "" : "s"} larger than your usual US ${usual}.`;
+      } else {
+        line = `US ${selected} is ${n} full size${n === 1 ? "" : "s"} smaller than your usual US ${usual}.`;
+      }
+    } else {
+      line = `US ${selected} vs your usual US ${usual} — about ${nFull} US sizes apart.`;
+    }
+
+    merged.summaryText = truncateUiText(line, 160);
+    merged.explanation = merged.summaryText;
+    if (Array.isArray(merged.warning_messages) && merged.warning_messages.length) {
+      merged.warning_messages = [merged.summaryText];
+    }
+    return merged;
   }
 
   function compactTopSizesByCategory(source) {

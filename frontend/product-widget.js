@@ -673,17 +673,54 @@
     `;
   }
 
-  function detectReviewFitLabel(fitGuidance) {
+  /**
+   * Scan all review snippets — do not stop at the first line (avoids "true to size" winning when another snippet says runs large).
+   * When the model summary conflicts with review snippets (e.g. summary says "run large" but quotes only say TTS), show mixed.
+   */
+  function detectReviewFitLabel(fitGuidance, explanation) {
     const lines = Array.isArray(fitGuidance)
       ? fitGuidance.map((s) => sanitizeWidgetText(s)).filter(Boolean)
       : [];
+    let hasSmall = false;
+    let hasLarge = false;
+    let hasTts = false;
+
     for (const line of lines) {
       const low = line.toLowerCase();
-      if (/\bruns small\b/i.test(low)) return "Detected from reviews: runs small";
-      if (/\bruns large\b/i.test(low)) return "Detected from reviews: runs large";
-      if (/\btrue to size\b/i.test(low) || /\btrue-to-size\b/i.test(low)) return "Detected from reviews: true to size";
+      if (lineSignalsRunsSmall(low)) hasSmall = true;
+      if (lineSignalsRunsLargeOrWide(low)) hasLarge = true;
+      if (/\btrue to size\b/i.test(low) || /\btrue-to-size\b/i.test(low)) hasTts = true;
     }
+
+    const ex = sanitizeWidgetText(explanation).toLowerCase();
+    const summarySaysLarge = summaryMentionsRunsLargeOrWide(ex);
+    const summarySaysSmall = summaryMentionsRunsSmall(ex);
+
+    if (hasSmall && hasLarge) return "Detected from reviews: mixed sizing feedback";
+    if (hasLarge && hasTts) return "Detected from reviews: mixed sizing feedback";
+    if (hasTts && !hasLarge && !hasSmall && summarySaysLarge) return "Detected from reviews: mixed sizing feedback";
+    if (hasTts && !hasLarge && !hasSmall && summarySaysSmall) return "Detected from reviews: mixed sizing feedback";
+
+    if (hasSmall) return "Detected from reviews: runs small";
+    if (hasLarge) return "Detected from reviews: runs large";
+    if (hasTts) return "Detected from reviews: true to size";
     return "";
+  }
+
+  function lineSignalsRunsSmall(low) {
+    return /\bruns small\b/i.test(low) || /\b(?:run|runs)\s+small\b/i.test(low) || /\bmay run small\b/i.test(low);
+  }
+
+  function lineSignalsRunsLargeOrWide(low) {
+    return (
+      /\bruns large\b/i.test(low)
+      || /\b(?:run|runs)\s+large\b/i.test(low)
+      || /\bmay run large\b/i.test(low)
+      || /\bruns wide\b/i.test(low)
+      || /\b(?:run|runs)\s+wide\b/i.test(low)
+      || /\bwide fit\b/i.test(low)
+      || /\bwide\b.*\b(shoe|boot|sandal|sneaker|fit)\b/i.test(low)
+    );
   }
 
   function buildProfileAnchorLines(profile, productPage) {
@@ -698,7 +735,7 @@
       out.push(`You usually buy shirt size ${sizes.shirts[0].value}.`);
     }
     const colors = profile.topColors || [];
-    if (colors[0] && colors[0].value) {
+    if (colors[0] && colors[0].value && /\b(shirt|tee|hoodie|top|polo|dress|pant|jean|apparel|sweater|jacket|blouse|sock)\b/i.test(title)) {
       out.push(`You often buy ${colors[0].value} in apparel or tops.`);
     }
     return out.slice(0, 2);
@@ -718,12 +755,14 @@
 
     // Prefer the short summary; fall back to full explanation only if no summary.
     const explanation = sanitizeWidgetText(finalRisk.summaryText || finalRisk.explanation);
+    const reviewLabel = detectReviewFitLabel(productPage.fitGuidance, explanation);
     const fitSnippet = pickCompatibleFitSnippet(productPage.fitGuidance, explanation);
-    // Only show fit snippet separately if it adds new info and does not contradict the summary.
+    // Only show fit snippet separately if it adds new info and does not contradict the summary or repeat the review label.
     const showFitLine = Boolean(
       fitSnippet
       && fitSnippetAddsClarity(fitSnippet, explanation)
       && !explanation.toLowerCase().includes(fitSnippet.toLowerCase().slice(0, 24))
+      && !fitSnippetDuplicatesReviewLabel(fitSnippet, reviewLabel)
     );
     const bodyLine = explanation || fitSnippet;
 
@@ -731,8 +770,6 @@
     const action = finalRisk.recommended_action;
     const showSuggestion = action && action !== "keep" && action !== "confirm_order";
     const suggestionText = showSuggestion ? actionLabel(action) : "";
-
-    const reviewLabel = detectReviewFitLabel(productPage.fitGuidance);
     const conf = finalRisk.confidence ? String(finalRisk.confidence).toLowerCase() : "medium";
     const confReason = sanitizeWidgetText(finalRisk.confidence_reason);
     const whyMatters = sanitizeWidgetText(finalRisk.why_matters);
@@ -750,7 +787,6 @@
       ${bodyLine ? `<p class="ecocart-product-widget__body">${escapeHtml(bodyLine)}</p>` : ""}
       ${showFitLine ? `<p class="ecocart-product-widget__fit">📏 ${escapeHtml(fitSnippet)}</p>` : ""}
       ${suggestionText ? `<p class="ecocart-product-widget__suggestion">${escapeHtml(suggestionText)}</p>` : ""}
-      ${finalRisk.sustainability_message ? `<p class="ecocart-product-widget__note">${escapeHtml(finalRisk.sustainability_message)}</p>` : ""}
       ${whyMatters ? `<details class="ecocart-product-widget__why"><summary>Why this matters</summary><p>${escapeHtml(whyMatters)}</p></details>` : ""}
     `;
   }
@@ -768,20 +804,65 @@
     }
     const ex = sanitizeWidgetText(explanation);
     const compatible = lines.filter((line) => fitSnippetAddsClarity(line, ex));
-    return compatible.length ? compatible[0] : "";
+    if (!compatible.length) {
+      return "";
+    }
+
+    const el = ex.toLowerCase();
+    const summaryWantsLarge = summaryMentionsRunsLargeOrWide(el);
+    const summaryWantsSmall = summaryMentionsRunsSmall(el);
+
+    if (summaryWantsLarge) {
+      const preferred = compatible.find((line) => lineSignalsRunsLargeOrWide(line.toLowerCase()));
+      if (preferred) return preferred;
+    }
+    if (summaryWantsSmall) {
+      const preferred = compatible.find((line) => lineSignalsRunsSmall(line.toLowerCase()));
+      if (preferred) return preferred;
+    }
+    return compatible[0];
+  }
+
+  function summaryMentionsRunsLargeOrWide(e) {
+    return (
+      /\b(?:may\s+)?run(s)?\s+large\b/i.test(e)
+      || /\bruns\s+large\b/i.test(e)
+      || /\blarge\s+or\s+wide\b/i.test(e)
+      || /\b(?:may\s+)?run(s)?\s+wide\b/i.test(e)
+      || /\bruns\s+wide\b/i.test(e)
+      || /\breview(s)?\s+indicate.*\blarge\b/i.test(e)
+    );
+  }
+
+  function summaryMentionsRunsSmall(e) {
+    return /\b(?:may\s+)?run(s)?\s+small\b/i.test(e) || /\bruns\s+small\b/i.test(e);
+  }
+
+  function fitSnippetDuplicatesReviewLabel(snippet, reviewLabel) {
+    if (!snippet || !reviewLabel) return false;
+    const s = snippet.toLowerCase();
+    const r = reviewLabel.toLowerCase();
+    if (r.includes("mixed")) return true;
+    if (r.includes("true to size") && /\btrue to size\b/i.test(s)) return true;
+    if (r.includes("runs large") && lineSignalsRunsLargeOrWide(s)) return true;
+    if (r.includes("runs small") && lineSignalsRunsSmall(s)) return true;
+    return false;
   }
 
   /**
-   * Avoid showing "True to size" under a summary that already says reviewers recommend sizing down (or vice versa).
+   * Avoid showing a review quote that contradicts the model summary (e.g. "true to size" when the summary says shoes run large).
    */
   function fitSnippetAddsClarity(fitLine, explanation) {
     const f = fitLine.toLowerCase();
     const e = explanation.toLowerCase();
     const saysTrueToSize = /\btrue to size|true-to-size\b/i.test(f);
-    const lineSaysDown = /\b(size\s*down|sizing down|runs large|half size down|had to size down)\b/i.test(f);
-    const lineSaysUp = /\b(size\s*up|sizing up|runs small)\b/i.test(f);
-    const summarySaysDown = /\b(size\s*down|sizing down|runs large|recommend.*down|reviewers.*down|needing to size down|users needing to size)\b/i.test(e);
-    const summarySaysUp = /\b(size\s*up|sizing up|runs small|recommend.*up)\b/i.test(e);
+    const lineSaysDown = /\b(size\s*down|sizing down|runs large|half size down|had to size down)\b/i.test(f)
+      || lineSignalsRunsLargeOrWide(f);
+    const lineSaysUp = /\b(size\s*up|sizing up|runs small)\b/i.test(f) || lineSignalsRunsSmall(f);
+    const summarySaysDown = /\b(size\s*down|sizing down|runs large|recommend.*down|reviewers.*down|needing to size down|users needing to size)\b/i.test(e)
+      || summaryMentionsRunsLargeOrWide(e);
+    const summarySaysUp = /\b(size\s*up|sizing up|runs small|recommend.*up)\b/i.test(e)
+      || summaryMentionsRunsSmall(e);
 
     if (saysTrueToSize && (summarySaysDown || summarySaysUp)) {
       return false;

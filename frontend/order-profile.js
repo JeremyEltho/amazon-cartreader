@@ -1537,4 +1537,4 @@
         : `Backend request failed with status ${response.status}.`
     );
   }
-})(window);
+})(typeof globalThis !== "undefined" ? globalThis : self);

@@ -1,5 +1,15 @@
 "use strict";
 
+try {
+  importScripts("eco-engine.js", "order-profile.js");
+} catch (importError) {
+  console.error("IntentCart: failed to load eco-engine/order-profile in service worker", importError);
+}
+
+const STORAGE_SCRAPED_BUFFER = "scrapedOrdersBuffer";
+const STORAGE_ORDER_PROFILE = "orderPreferenceProfile";
+const STORAGE_ECO_STATS = "ecoStats";
+
 const DEFAULT_MAX_PAGES = 35;
 const MAX_PAGES_CAP = 80;
 const PAGE_SETTLE_DELAY_MS = 1200;
@@ -13,6 +23,76 @@ const crawlerState = {
   startedAt: null,
   detail: ""
 };
+
+function mergeOrderRecords(existing, incoming) {
+  const merged = Array.isArray(existing) ? [...existing] : [];
+  const seen = new Set(merged.map((r) => `${r.orderId}::${r.asin || ""}::${r.productTitle}`));
+
+  for (const r of incoming || []) {
+    const key = `${r.orderId}::${r.asin || ""}::${r.productTitle}`;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(r);
+  }
+
+  return merged;
+}
+
+/**
+ * Persists scraped rows and builds eco profile in the service worker so work survives popup close.
+ */
+async function persistCrawlResultsAndBuildProfile(records) {
+  if (!Array.isArray(records) || !records.length) {
+    return { profileBuilt: false, mergedCount: 0 };
+  }
+
+  const enginesReady = globalThis.AmazonOrderProfile && globalThis.EcoEngine;
+
+  if (!enginesReady) {
+    return { profileBuilt: false, mergedCount: 0 };
+  }
+
+  try {
+    const stored = await chrome.storage.local.get([
+      STORAGE_SCRAPED_BUFFER,
+      STORAGE_ORDER_PROFILE,
+      STORAGE_ECO_STATS
+    ]);
+    const existing = Array.isArray(stored[STORAGE_SCRAPED_BUFFER]) ? stored[STORAGE_SCRAPED_BUFFER] : [];
+    const merged = mergeOrderRecords(existing, records);
+
+    await chrome.storage.local.set({ [STORAGE_SCRAPED_BUFFER]: merged });
+
+    if (typeof globalThis.AmazonOrderProfile.persistImportedOrderHistory === "function") {
+      try {
+        await globalThis.AmazonOrderProfile.persistImportedOrderHistory(records, { source: "background-crawl" });
+      } catch (_e) {
+        // Backend optional
+      }
+    }
+
+    const profile = globalThis.AmazonOrderProfile.buildPreferenceProfile(merged);
+    const ecoStats = globalThis.EcoEngine.computeEcoStats(merged);
+
+    await chrome.storage.local.set({
+      [STORAGE_ORDER_PROFILE]: profile,
+      [STORAGE_ECO_STATS]: ecoStats
+    });
+
+    if (typeof globalThis.AmazonOrderProfile.persistPreferenceProfile === "function") {
+      try {
+        await globalThis.AmazonOrderProfile.persistPreferenceProfile(profile, { source: "background-crawl" });
+      } catch (_e) {
+        // Backend optional
+      }
+    }
+
+    return { profileBuilt: true, mergedCount: merged.length };
+  } catch (error) {
+    console.error("IntentCart: persistCrawlResultsAndBuildProfile failed", error);
+    return { profileBuilt: false, mergedCount: 0 };
+  }
+}
 
 chrome.runtime.onInstalled.addListener(() => {
   // Service worker is event-driven; crawl state is ephemeral by design.
@@ -64,9 +144,19 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   return false;
 });
 
+/** Match popup: full-year filters from 2025 through current year (newest first). */
+const PROFILE_SCRAPE_START_YEAR = 2025;
+
 function defaultYearScanList() {
-  const y = new Date().getFullYear();
-  return [y, y - 1];
+  const now = new Date().getFullYear();
+  if (now < PROFILE_SCRAPE_START_YEAR) {
+    return [now];
+  }
+  const years = [];
+  for (let y = now; y >= PROFILE_SCRAPE_START_YEAR; y -= 1) {
+    years.push(y);
+  }
+  return years;
 }
 
 function normalizeYearList(message) {
@@ -163,7 +253,8 @@ async function runCrawler(message) {
   }
 
   const maxPagesPerChain = normalizeMaxPages(message.maxPages || message.maxPagesPerYear);
-  const useYearFilters = message && message.useYearFilters !== false;
+  const useActiveTab = Boolean(message && message.useActiveTab && message.tabId);
+  const useYearFilters = !useActiveTab && message && message.useYearFilters !== false;
   const years = normalizeYearList(message || {});
 
   const records = [];
@@ -173,6 +264,7 @@ async function runCrawler(message) {
   let totalPagesVisited = 0;
   let lastStoppedReason = "end_of_history";
   let tab = null;
+  let createdBackgroundTab = false;
 
   crawlerState.running = true;
   crawlerState.pagesVisited = 0;
@@ -183,51 +275,23 @@ async function runCrawler(message) {
   broadcastProgress("running", "Starting crawl…");
 
   try {
-    tab = await chrome.tabs.create({
-      url: "about:blank",
-      active: false
-    });
+    if (useActiveTab) {
+      tab = await chrome.tabs.get(message.tabId);
 
-    if (useYearFilters && years.length) {
-      broadcastProgress("running", `Using full-year filters: ${years.join(", ")} (not Amazon's default 3-month view).`);
-
-      for (let yi = 0; yi < years.length; yi += 1) {
-        const year = years[yi];
-        const yearUrl = buildYearStartUrl(year);
-
-        crawlerState.detail = `Loading ${year} orders…`;
-        broadcastProgress("running", `Scanning ${year}…`);
-
-        await chrome.tabs.update(tab.id, { url: yearUrl });
-        await waitForTabComplete(tab.id, PAGE_LOAD_TIMEOUT_MS);
-        await sleep(PAGE_SETTLE_DELAY_MS);
-
-        const chain = await crawlOrderPagesFromUrl(
-          tab.id,
-          yearUrl,
-          maxPagesPerChain,
-          seenRecordKeys,
-          seenPageUrls,
-          records
-        );
-
-        totalPagesVisited += chain.pagesVisited;
-        lastStoppedReason = chain.stoppedReason;
-
-        if (chain.stoppedReason === "captcha_detected") {
-          break;
-        }
+      if (!tab || !tab.id) {
+        throw new Error("Could not read the orders tab.");
       }
-    } else {
-      const startUrl = normalizeOrderUrl(message && message.startUrl ? message.startUrl : "");
+
+      const startUrl = normalizeOrderUrl(tab.url || "");
 
       if (!startUrl) {
-        throw new Error("Open an Amazon order-history page before starting a background crawl.");
+        throw new Error("Open Amazon order history in this tab, choose a time range (e.g. 2025), then try again.");
       }
 
-      await chrome.tabs.update(tab.id, { url: startUrl });
-      await waitForTabComplete(tab.id, PAGE_LOAD_TIMEOUT_MS);
-      await sleep(PAGE_SETTLE_DELAY_MS);
+      broadcastProgress(
+        "running",
+        "Scanning this tab from the current page (all pages in this view)…"
+      );
 
       const chain = await crawlOrderPagesFromUrl(
         tab.id,
@@ -240,9 +304,76 @@ async function runCrawler(message) {
 
       totalPagesVisited = chain.pagesVisited;
       lastStoppedReason = chain.stoppedReason;
+    } else {
+      tab = await chrome.tabs.create({
+        url: "about:blank",
+        active: false
+      });
+      createdBackgroundTab = true;
+
+      if (useYearFilters && years.length) {
+        broadcastProgress("running", `Using full-year filters: ${years.join(", ")} (not Amazon's default 3-month view).`);
+
+        for (let yi = 0; yi < years.length; yi += 1) {
+          const year = years[yi];
+          const yearUrl = buildYearStartUrl(year);
+
+          crawlerState.detail = `Loading ${year} orders…`;
+          broadcastProgress("running", `Scanning ${year}…`);
+
+          await chrome.tabs.update(tab.id, { url: yearUrl });
+          await waitForTabComplete(tab.id, PAGE_LOAD_TIMEOUT_MS);
+          await sleep(PAGE_SETTLE_DELAY_MS);
+
+          const chain = await crawlOrderPagesFromUrl(
+            tab.id,
+            yearUrl,
+            maxPagesPerChain,
+            seenRecordKeys,
+            seenPageUrls,
+            records
+          );
+
+          totalPagesVisited += chain.pagesVisited;
+          lastStoppedReason = chain.stoppedReason;
+
+          if (chain.stoppedReason === "captcha_detected") {
+            break;
+          }
+        }
+      } else {
+        const startUrl = normalizeOrderUrl(message && message.startUrl ? message.startUrl : "");
+
+        if (!startUrl) {
+          throw new Error("Open an Amazon order-history page before starting a background crawl.");
+        }
+
+        await chrome.tabs.update(tab.id, { url: startUrl });
+        await waitForTabComplete(tab.id, PAGE_LOAD_TIMEOUT_MS);
+        await sleep(PAGE_SETTLE_DELAY_MS);
+
+        const chain = await crawlOrderPagesFromUrl(
+          tab.id,
+          startUrl,
+          maxPagesPerChain,
+          seenRecordKeys,
+          seenPageUrls,
+          records
+        );
+
+        totalPagesVisited = chain.pagesVisited;
+        lastStoppedReason = chain.stoppedReason;
+      }
     }
 
-    const detail = `Scan finished: ${totalPagesVisited} page${totalPagesVisited === 1 ? "" : "s"}, ${records.length} items.`;
+    let persistResult = { profileBuilt: false, mergedCount: 0 };
+    if (records.length) {
+      persistResult = await persistCrawlResultsAndBuildProfile(records);
+    }
+
+    const detail = persistResult.profileBuilt
+      ? `Scan finished: ${totalPagesVisited} page${totalPagesVisited === 1 ? "" : "s"}, ${records.length} items — profile saved.`
+      : `Scan finished: ${totalPagesVisited} page${totalPagesVisited === 1 ? "" : "s"}, ${records.length} items.`;
     broadcastProgress("completed", detail, totalPagesVisited, records.length);
 
     return {
@@ -250,10 +381,12 @@ async function runCrawler(message) {
       records,
       pagesVisited: totalPagesVisited,
       stoppedReason: lastStoppedReason,
-      yearsScanned: useYearFilters ? years : null
+      yearsScanned: useYearFilters ? years : useActiveTab ? ["current_tab"] : null,
+      profileBuilt: persistResult.profileBuilt,
+      mergedOrderCount: persistResult.mergedCount
     };
   } finally {
-    if (tab && tab.id) {
+    if (createdBackgroundTab && tab && tab.id) {
       try {
         await chrome.tabs.remove(tab.id);
       } catch (_tabCloseError) {

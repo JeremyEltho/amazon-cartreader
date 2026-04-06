@@ -317,6 +317,18 @@ html.dark .btn--primary {
 
 /* ── Scraper ── */
 .scraper-status { margin: 0 0 10px; font-size: 12px; color: var(--text); min-height: 16px; }
+
+.scraper-hint {
+  margin: 0 0 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.scraper-hint strong {
+  font-weight: 600;
+  color: var(--text);
+}
 .scraper-count { margin: 8px 0 0; font-size: 12px; font-weight: 600; color: var(--accent); }
 
 /* ── Profile ── */
