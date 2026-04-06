@@ -1,8 +1,10 @@
 "use strict";
 
 const DEFAULT_MAX_PAGES = 35;
+const MAX_PAGES_CAP = 80;
 const PAGE_SETTLE_DELAY_MS = 1200;
 const PAGE_LOAD_TIMEOUT_MS = 30000;
+const ORDERS_BASE = "https://www.amazon.com/your-orders/orders";
 
 const crawlerState = {
   running: false,
@@ -18,6 +20,22 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || typeof message !== "object") {
+    return false;
+  }
+
+  if (message.type === "setCartRiskBadge") {
+    const text = typeof message.text === "string" ? message.text : "";
+    chrome.action.setBadgeText({ text }).catch(() => {});
+    if (message.color && chrome.action.setBadgeBackgroundColor) {
+      chrome.action.setBadgeBackgroundColor({ color: message.color }).catch(() => {});
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message.type === "clearCartRiskBadge") {
+    chrome.action.setBadgeText({ text: "" }).catch(() => {});
+    sendResponse({ ok: true });
     return false;
   }
 
@@ -46,24 +64,114 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   return false;
 });
 
+function defaultYearScanList() {
+  const y = new Date().getFullYear();
+  return [y, y - 1];
+}
+
+function normalizeYearList(message) {
+  if (message && Array.isArray(message.years)) {
+    const y = message.years
+      .map((v) => Number.parseInt(v, 10))
+      .filter((n) => Number.isFinite(n) && n >= 1998 && n <= 2100);
+    if (y.length) return y;
+  }
+
+  return defaultYearScanList();
+}
+
+function buildYearStartUrl(year) {
+  const u = new URL(ORDERS_BASE);
+  u.searchParams.set("orderFilter", `year-${year}`);
+  return u.toString();
+}
+
+/**
+ * Paginates one order-history URL chain (one "year" or any filtered view).
+ */
+async function crawlOrderPagesFromUrl(tabId, firstUrl, maxPagesPerChain, seenRecordKeys, seenPageUrls, records) {
+  let currentUrl = firstUrl;
+  let pagesVisited = 0;
+  let stoppedReason = "end_of_history";
+
+  while (pagesVisited < maxPagesPerChain) {
+    if (!currentUrl || seenPageUrls.has(currentUrl)) {
+      stoppedReason = "loop_detected";
+      break;
+    }
+
+    seenPageUrls.add(currentUrl);
+    await waitForTabComplete(tabId, PAGE_LOAD_TIMEOUT_MS);
+    await sleep(PAGE_SETTLE_DELAY_MS);
+
+    const pageResult = await scrapeCurrentOrdersPage(tabId);
+
+    if (pageResult.captchaDetected) {
+      stoppedReason = "captcha_detected";
+      break;
+    }
+
+    if (!pageResult.success) {
+      throw new Error(pageResult.error || "Could not scrape orders from the current page.");
+    }
+
+    const pageRecords = Array.isArray(pageResult.records) ? pageResult.records : [];
+
+    for (const record of pageRecords) {
+      const key = recordKey(record);
+
+      if (!key || seenRecordKeys.has(key)) {
+        continue;
+      }
+
+      seenRecordKeys.add(key);
+      records.push(record);
+    }
+
+    pagesVisited += 1;
+    crawlerState.pagesVisited = crawlerState.pagesVisited + 1;
+    crawlerState.recordsCollected = records.length;
+    crawlerState.detail = `Scanned page ${crawlerState.pagesVisited}`;
+    broadcastProgress("running", `Scanned page ${crawlerState.pagesVisited} (${records.length} items).`);
+
+    const nextUrl = normalizeOrderUrl(pageResult.nextPageUrl || "");
+
+    if (!nextUrl) {
+      stoppedReason = "end_of_history";
+      break;
+    }
+
+    if (seenPageUrls.has(nextUrl)) {
+      stoppedReason = "loop_detected";
+      break;
+    }
+
+    currentUrl = nextUrl;
+    await chrome.tabs.update(tabId, { url: currentUrl });
+  }
+
+  if (pagesVisited >= maxPagesPerChain && stoppedReason === "end_of_history") {
+    stoppedReason = "max_pages_reached";
+  }
+
+  return { pagesVisited, stoppedReason };
+}
+
 async function runCrawler(message) {
   if (crawlerState.running) {
     throw new Error("A background crawl is already running.");
   }
 
-  const startUrl = normalizeOrderUrl(message.startUrl || "");
+  const maxPagesPerChain = normalizeMaxPages(message.maxPages || message.maxPagesPerYear);
+  const useYearFilters = message && message.useYearFilters !== false;
+  const years = normalizeYearList(message || {});
 
-  if (!startUrl) {
-    throw new Error("Open an Amazon order-history page before starting a background crawl.");
-  }
-
-  const maxPages = normalizeMaxPages(message.maxPages);
   const records = [];
   const seenRecordKeys = new Set();
   const seenPageUrls = new Set();
 
-  let pagesVisited = 0;
-  let stoppedReason = "end_of_history";
+  let totalPagesVisited = 0;
+  let lastStoppedReason = "end_of_history";
   let tab = null;
 
   crawlerState.running = true;
@@ -76,80 +184,73 @@ async function runCrawler(message) {
 
   try {
     tab = await chrome.tabs.create({
-      url: startUrl,
+      url: "about:blank",
       active: false
     });
 
-    let currentUrl = startUrl;
+    if (useYearFilters && years.length) {
+      broadcastProgress("running", `Using full-year filters: ${years.join(", ")} (not Amazon's default 3-month view).`);
 
-    while (pagesVisited < maxPages) {
-      if (!currentUrl || seenPageUrls.has(currentUrl)) {
-        stoppedReason = "loop_detected";
-        break;
+      for (let yi = 0; yi < years.length; yi += 1) {
+        const year = years[yi];
+        const yearUrl = buildYearStartUrl(year);
+
+        crawlerState.detail = `Loading ${year} orders…`;
+        broadcastProgress("running", `Scanning ${year}…`);
+
+        await chrome.tabs.update(tab.id, { url: yearUrl });
+        await waitForTabComplete(tab.id, PAGE_LOAD_TIMEOUT_MS);
+        await sleep(PAGE_SETTLE_DELAY_MS);
+
+        const chain = await crawlOrderPagesFromUrl(
+          tab.id,
+          yearUrl,
+          maxPagesPerChain,
+          seenRecordKeys,
+          seenPageUrls,
+          records
+        );
+
+        totalPagesVisited += chain.pagesVisited;
+        lastStoppedReason = chain.stoppedReason;
+
+        if (chain.stoppedReason === "captcha_detected") {
+          break;
+        }
+      }
+    } else {
+      const startUrl = normalizeOrderUrl(message && message.startUrl ? message.startUrl : "");
+
+      if (!startUrl) {
+        throw new Error("Open an Amazon order-history page before starting a background crawl.");
       }
 
-      seenPageUrls.add(currentUrl);
+      await chrome.tabs.update(tab.id, { url: startUrl });
       await waitForTabComplete(tab.id, PAGE_LOAD_TIMEOUT_MS);
       await sleep(PAGE_SETTLE_DELAY_MS);
 
-      const pageResult = await scrapeCurrentOrdersPage(tab.id);
+      const chain = await crawlOrderPagesFromUrl(
+        tab.id,
+        startUrl,
+        maxPagesPerChain,
+        seenRecordKeys,
+        seenPageUrls,
+        records
+      );
 
-      if (pageResult.captchaDetected) {
-        stoppedReason = "captcha_detected";
-        break;
-      }
-
-      if (!pageResult.success) {
-        throw new Error(pageResult.error || "Could not scrape orders from the current page.");
-      }
-
-      const pageRecords = Array.isArray(pageResult.records) ? pageResult.records : [];
-
-      for (const record of pageRecords) {
-        const key = recordKey(record);
-
-        if (!key || seenRecordKeys.has(key)) {
-          continue;
-        }
-
-        seenRecordKeys.add(key);
-        records.push(record);
-      }
-
-      pagesVisited += 1;
-      crawlerState.pagesVisited = pagesVisited;
-      crawlerState.recordsCollected = records.length;
-      crawlerState.detail = `Scanned page ${pagesVisited}`;
-      broadcastProgress("running", `Scanned page ${pagesVisited}.`);
-
-      const nextUrl = normalizeOrderUrl(pageResult.nextPageUrl || "");
-
-      if (!nextUrl) {
-        stoppedReason = "end_of_history";
-        break;
-      }
-
-      if (seenPageUrls.has(nextUrl)) {
-        stoppedReason = "loop_detected";
-        break;
-      }
-
-      currentUrl = nextUrl;
-      await chrome.tabs.update(tab.id, { url: currentUrl });
+      totalPagesVisited = chain.pagesVisited;
+      lastStoppedReason = chain.stoppedReason;
     }
 
-    if (pagesVisited >= maxPages && stoppedReason === "end_of_history") {
-      stoppedReason = "max_pages_reached";
-    }
-
-    const detail = `Background crawl ended after ${pagesVisited} page${pagesVisited === 1 ? "" : "s"}.`;
-    broadcastProgress("completed", detail, pagesVisited, records.length);
+    const detail = `Scan finished: ${totalPagesVisited} page${totalPagesVisited === 1 ? "" : "s"}, ${records.length} items.`;
+    broadcastProgress("completed", detail, totalPagesVisited, records.length);
 
     return {
       success: true,
       records,
-      pagesVisited,
-      stoppedReason
+      pagesVisited: totalPagesVisited,
+      stoppedReason: lastStoppedReason,
+      yearsScanned: useYearFilters ? years : null
     };
   } finally {
     if (tab && tab.id) {
@@ -231,6 +332,16 @@ function broadcastProgress(status, detail, pagesVisited, recordsCollected) {
   chrome.runtime.sendMessage(payload).catch(() => {
     // Popup may be closed; ignore delivery failures.
   });
+
+  if (status === "completed" && chrome.notifications && chrome.notifications.create) {
+    chrome.notifications.create(`intentcart-crawl-${Date.now()}`, {
+      type: "basic",
+      iconUrl: "icon48.png",
+      title: "IntentCart",
+      message: detail || "Order history scan finished.",
+      priority: 0
+    }).catch(() => {});
+  }
 }
 
 function normalizeOrderUrl(url) {
@@ -264,7 +375,7 @@ function normalizeMaxPages(value) {
     return DEFAULT_MAX_PAGES;
   }
 
-  return Math.min(asNumber, 60);
+  return Math.min(asNumber, MAX_PAGES_CAP);
 }
 
 function recordKey(record) {
