@@ -12,6 +12,7 @@ const ORDER_HISTORY_PATH = "/api/imported-orders";
 const ORDER_PROFILE_PATH = "/api/order-preference-profile";
 const AI_PREFERENCE_PATH = "/api/ai-preference-profile";
 const RETURN_RISK_PATH = "/api/return-risk-reasoning";
+const AI_RECOMMENDATION_PATH = "/api/ai-recommendation";
 const HEALTH_PATH = "/api/health";
 const ORDER_HISTORY_FILE = process.env.ORDER_HISTORY_FILE || path.join(__dirname, "imported-orders.json");
 const ORDER_HISTORY_EXAMPLE_FILE = path.join(__dirname, "imported-orders.example.json");
@@ -48,6 +49,7 @@ const BATCH_CART_RESPONSE_SCHEMA = {
 };
 const GEMINI_MAX_ORDERS = 500;
 const LATEST_PROFILE_KEY = "latest";
+const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024;
 
 const database = initializeDatabase(SQLITE_DATABASE_FILE);
 const statements = prepareStatements(database);
@@ -73,7 +75,9 @@ const server = http.createServer((request, response) => {
       sqliteDatabaseFile: SQLITE_DATABASE_FILE,
       sqliteOrdersAvailable: getStoredOrderCount(),
       sqliteProfileAvailable: hasStoredPreferenceProfile(),
-      orderHistoryFile: ORDER_HISTORY_FILE
+      orderHistoryFile: ORDER_HISTORY_FILE,
+      geminiConfigured: Boolean(GEMINI_API_KEY && String(GEMINI_API_KEY).trim()),
+      aiRecommendationPath: AI_RECOMMENDATION_PATH
     });
     return;
   }
@@ -134,7 +138,17 @@ const server = http.createServer((request, response) => {
 
   if (url.pathname === ORDER_PROFILE_PATH) {
     if (request.method === "GET") {
-      const storedProfile = getStoredPreferenceProfile();
+      let storedProfile;
+
+      try {
+        storedProfile = getStoredPreferenceProfile();
+      } catch (error) {
+        sendJson(response, 500, {
+          error: `Stored profile is unreadable: ${error.message}`,
+          sqliteDatabaseFile: SQLITE_DATABASE_FILE
+        });
+        return;
+      }
 
       if (!storedProfile) {
         sendJson(response, 404, {
@@ -321,7 +335,8 @@ const server = http.createServer((request, response) => {
         importedOrders: ORDER_HISTORY_PATH,
         orderPreferenceProfile: ORDER_PROFILE_PATH,
         aiPreferenceProfile: AI_PREFERENCE_PATH,
-        returnRiskReasoning: RETURN_RISK_PATH
+        returnRiskReasoning: RETURN_RISK_PATH,
+        aiRecommendation: AI_RECOMMENDATION_PATH
       },
       dataSource: source.mode,
       orderHistoryFile: ORDER_HISTORY_FILE,
@@ -330,6 +345,45 @@ const server = http.createServer((request, response) => {
       ordersAvailable: source.items.length,
       geminiModel: PRIMARY_GEMINI_MODEL
     });
+    return;
+  }
+
+  if (url.pathname === AI_RECOMMENDATION_PATH) {
+    if (request.method === "POST") {
+      readJsonBody(request)
+        .then((payload) => {
+          const profile = payload && payload.profile;
+          const ecoStats = payload && payload.ecoStats;
+
+          if (!profile || !ecoStats) {
+            sendJson(response, 400, { error: "Request must include profile and ecoStats." });
+            return;
+          }
+
+          const runtimeApiKey = sanitizeText(payload && payload.runtimeApiKey ? payload.runtimeApiKey : "");
+          const apiKey = GEMINI_API_KEY || runtimeApiKey;
+
+          if (!apiKey) {
+            sendJson(response, 503, {
+              error:
+                "No Gemini API key. Set GEMINI_API_KEY in amazon-cartreader/.env and restart npm start, or save a key in the extension (chrome.storage.local geminiApiKey)."
+            });
+            return;
+          }
+
+          return callGeminiAiRecommendation(profile, ecoStats, apiKey)
+            .then((result) => sendJson(response, 200, result))
+            .catch((error) => {
+              sendJson(response, 502, { error: `Gemini recommendation failed: ${error.message}` });
+            });
+        })
+        .catch((error) => {
+          sendJson(response, 400, { error: `Invalid request body: ${error.message}` });
+        });
+      return;
+    }
+
+    sendJson(response, 405, { error: "Method not allowed." });
     return;
   }
 
@@ -699,12 +753,31 @@ function normalizePreferenceProfile(profile) {
 function readJsonBody(request) {
   return new Promise((resolve, reject) => {
     let rawBody = "";
+    let totalBytes = 0;
+    let rejected = false;
 
     request.on("data", (chunk) => {
+      if (rejected) {
+        return;
+      }
+
+      totalBytes += Buffer.byteLength(chunk);
+
+      if (totalBytes > MAX_JSON_BODY_BYTES) {
+        rejected = true;
+        request.destroy();
+        reject(new Error(`Request body exceeds ${MAX_JSON_BODY_BYTES} bytes.`));
+        return;
+      }
+
       rawBody += chunk;
     });
 
     request.on("end", () => {
+      if (rejected) {
+        return;
+      }
+
       try {
         resolve(rawBody ? JSON.parse(rawBody) : {});
       } catch (error) {
@@ -785,6 +858,41 @@ function loadDotEnv(envFilePath) {
   }
 }
 
+function callGeminiAiRecommendation(profile, ecoStats, apiKey) {
+  const key = typeof apiKey === "string" && apiKey.trim() ? apiKey.trim() : GEMINI_API_KEY;
+
+  if (!key) {
+    return Promise.reject(new Error("Gemini API key is missing."));
+  }
+
+  const topCats = (profile.topCategories || []).slice(0, 5).map((c) => c.value || c).join(", ") || "unknown";
+  const topBrands = (profile.topBrands || []).slice(0, 3).map((b) => b.value || b).join(", ") || "unknown";
+  const worstCat = Array.isArray(ecoStats.categoryBreakdown) ? ecoStats.categoryBreakdown[0] : null;
+  const returnPct = typeof ecoStats.returnRate === "number" ? Math.round(ecoStats.returnRate * 100) : 0;
+
+  const prompt = `You are an environmental sustainability advisor. A user's Amazon purchase profile shows:
+- Orders: ${profile.orderCount || 0}
+- Top categories: ${topCats}
+- Top brands: ${topBrands}
+- Estimated lifetime CO₂e: ${ecoStats.lifetimeCo2Kg || 0} kg
+- Returns: ${ecoStats.returnCount || 0} items (${returnPct}% rate), ~${ecoStats.returnWasteLbs || 0} lbs landfill waste
+- Biggest footprint category: ${worstCat ? (worstCat.category || "unknown") : "unknown"} (${worstCat ? (worstCat.co2Kg || 0) : 0} kg CO₂e)
+
+Give 2-3 specific, actionable sustainability tips tailored to this shopping profile. Be concise and direct.
+
+Respond with ONLY valid JSON, no markdown:
+{"summary":"one sentence about their eco profile","tips":["tip1","tip2","tip3"]}`;
+
+  return requestGeminiJson(prompt, key, null).then((result) => {
+    const rec = result.json || result;
+    return {
+      summary: rec.summary || "",
+      tips: Array.isArray(rec.tips) ? rec.tips : [],
+      model: result.model || PRIMARY_GEMINI_MODEL
+    };
+  });
+}
+
 function callGeminiFlash(orders) {
   const sample = orders.slice(0, GEMINI_MAX_ORDERS);
   const condensed = sample.map((o) => ({
@@ -833,8 +941,10 @@ function callGeminiReturnRisk(inputPayload, apiKey) {
       "Rules:",
       "- If size differs from the user's usual size, flag size_mismatch.",
       "- For named alpha sizes, differences like medium vs xx-large are major mismatches.",
-      "- Apparel and footwear size mismatches should be at least moderate risk.",
-      "- Major size mismatches should be high risk.",
+      "- Shoes: two or more full US sizes apart (e.g. 8 vs 11) → high. Tops: letter sizes two or more steps apart (e.g. S vs L) → high. Pants: waist or inseam four or more inches off (e.g. 32x30 vs 38x34) → high.",
+      "- Half-step shoe sizes (e.g. 9 vs 9.5) or one letter (S vs M) should usually be moderate, not high, unless the visible text shows a huge gap.",
+      "- Apparel and footwear size mismatches should be at least moderate risk when there is any mismatch.",
+      "- Reserve high risk for clearly wrong sizes or strong duplicate/unusual-variant signals.",
       "- Do not claim brand familiarity unless it appears in user_profile.topBrands or recentPurchases.",
       "- Keep everything short and concise.",
       "Input JSON:",
@@ -884,9 +994,13 @@ function callGeminiReturnRisk(inputPayload, apiKey) {
       "10. Map apparel items to the closest size category in user_profile.topSizesByCategory, such as shirts, pants, or outerwear, when comparing sizes",
       "11. If the usual size and selected size are far apart and the page also says runs large or size down, that should usually produce at least moderate return risk",
       "12. If user_profile.possibleDuplicates shows an exact recent non-consumable duplicate, accidental_order_probability should usually be at least 0.65 unless the page data suggests an intentional variant change",
+      "13. If fit snippets conflict (e.g. true to size vs reviewers saying size down), weigh review text and the selected size together; do not assign high risk for a single half-size step from usual unless reviews clearly signal runs large/small for this product.",
       "Size-based risk rules (apply strictly):",
       "- If user has a known usual size for this category and the selected size matches → low risk from size",
       "- If selected size differs slightly (e.g. 9 vs 9.5, S vs M) → moderate risk, tag size_mismatch",
+      "- If selected shoe size differs from usual by two or more full sizes (e.g. 6 vs 10, 8 vs 11) → high risk, tag size_mismatch",
+      "- For tops/dresses: letter sizes two or more steps apart (e.g. S vs L, M vs XXL) → high risk, tag size_mismatch",
+      "- For pants: waist or inseam four or more inches off usual (e.g. 32x30 vs 38x34) → high risk, tag size_mismatch",
       "- If selected size differs significantly (e.g. 9 vs 12, S vs XL, 32x30 vs 36x32) → high risk, tag size_mismatch",
       "- If page says runs large or runs small and the user has not accounted for that → increase risk by one level",
       "- If no size information is available for this item type, do not penalize for size",
@@ -1187,13 +1301,12 @@ function normalizeCompactCartReasoning(raw) {
       && array.indexOf(entry) === index
     ));
   const hasSizeMismatch = tags.includes("size_mismatch");
-  // Size mismatch always means high return risk.
-  const normalizedRiskLevel = hasSizeMismatch
-    ? "high"
-    : (() => {
-        const r = sanitizeText(raw && raw.risk_level).toLowerCase();
-        return r === "high" || r === "moderate" || r === "low" ? r : "low";
-      })();
+  const summaryText = sanitizeText(raw && raw.summary);
+  const normalizedRiskLevel = adjustCompactCartRiskLevel(
+    raw && raw.risk_level,
+    hasSizeMismatch,
+    summaryText
+  );
   const primaryReason = tags.includes("size_mismatch")
     ? "size_mismatch"
     : tags.includes("duplicate_order")
@@ -1217,13 +1330,187 @@ function normalizeCompactCartReasoning(raw) {
     primary_reason: primaryReason,
     explanation: sanitizeText(raw && raw.summary),
     recommended_action: recommendedAction,
-    warning_messages: sanitizeText(raw && raw.summary) ? [sanitizeText(raw && raw.summary)] : [],
+    warning_messages: summaryText ? [summaryText] : [],
     sustainability_message: sanitizeText(raw && raw.sustainability),
     risk_level: normalizedRiskLevel,
     tags,
-    summary_text: sanitizeText(raw && raw.summary),
+    summary_text: summaryText,
     action_text: sanitizeText(raw && raw.action)
   };
+}
+
+function adjustCompactCartRiskLevel(rawRiskLevel, hasSizeMismatch, summary) {
+  let level = sanitizeText(rawRiskLevel).toLowerCase();
+  if (level !== "high" && level !== "moderate" && level !== "low") {
+    level = "low";
+  }
+
+  if (hasSizeMismatch && level === "low") {
+    level = "moderate";
+  }
+
+  if (hasSizeMismatch && level === "high" && isSlightSizeMismatchSummary(summary)) {
+    level = "moderate";
+  }
+
+  if (hasSizeMismatch && isLargeApparelSizeMismatchSummary(summary)) {
+    if (level === "low" || level === "moderate") {
+      level = "high";
+    }
+  }
+
+  return level;
+}
+
+function isLargeApparelSizeMismatchSummary(text) {
+  const s = sanitizeText(text).toLowerCase();
+  if (!s) {
+    return false;
+  }
+
+  if (/\b(significantly|much smaller|much larger|dramatically|far apart|several sizes|multiple sizes)\b/i.test(s)) {
+    return true;
+  }
+
+  if (/\b(significant|substantial)\b.*\b(smaller|larger|difference|gap|mismatch)\b/i.test(s)) {
+    return true;
+  }
+
+  if (largeShoeSizeGapInSummary(s)) {
+    return true;
+  }
+
+  if (largeLetterSizeGapInSummary(s)) {
+    return true;
+  }
+
+  if (largePantsMeasurementGapInSummary(s)) {
+    return true;
+  }
+
+  return false;
+}
+
+function largeShoeSizeGapInSummary(s) {
+  const nums = s.match(/\b(?:1[0-5]|[4-9])(?:\.5)?\b/g);
+  if (!nums || nums.length < 2) {
+    return false;
+  }
+  const vals = [];
+  for (const n of nums) {
+    const v = parseFloat(n);
+    if (Number.isFinite(v) && v >= 4 && v <= 15) {
+      vals.push(v);
+    }
+  }
+  if (vals.length < 2) {
+    return false;
+  }
+  const min = Math.min(...vals);
+  const max = Math.max(...vals);
+  return max - min >= 2;
+}
+
+function letterSizeOrdinal(token) {
+  const t = String(token || "").toLowerCase().trim();
+  if (t === "xxs" || t === "xx-small") return 0;
+  if (t === "xs" || t === "x-small") return 1;
+  if (t === "s" || t === "small") return 2;
+  if (t === "m" || t === "medium") return 3;
+  if (t === "l" || t === "large") return 4;
+  if (t === "xl" || t === "x-large" || t === "xlarge") return 5;
+  if (t === "xxl" || t === "2xl" || t === "xx-large") return 6;
+  if (t === "xxxl" || t === "3xl" || t === "xxx-large") return 7;
+  return -1;
+}
+
+function largeLetterSizeGapInSummary(s) {
+  const re = /\b(xx-small|xxs|x-small|xs|small|medium|large|x-large|xlarge|xl|xx-large|xxl|2xl|xxxl|3xl|xxx-large|s|m|l)\b/gi;
+  const ordinals = [];
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    const ord = letterSizeOrdinal(m[1]);
+    if (ord >= 0) {
+      ordinals.push(ord);
+    }
+  }
+  if (ordinals.length < 2) {
+    return false;
+  }
+  const uniq = [...new Set(ordinals)];
+  if (uniq.length < 2) {
+    return false;
+  }
+  const min = Math.min(...uniq);
+  const max = Math.max(...uniq);
+  return max - min >= 2;
+}
+
+function largePantsMeasurementGapInSummary(s) {
+  const pairRe = /\b(\d{2})\s*[x×]\s*(\d{2})\b/g;
+  const pairs = [];
+  let m;
+  while ((m = pairRe.exec(s)) !== null) {
+    pairs.push({
+      w: parseInt(m[1], 10),
+      inseam: parseInt(m[2], 10)
+    });
+  }
+  if (pairs.length >= 2) {
+    const wDiff = Math.abs(pairs[0].w - pairs[1].w);
+    const iDiff = Math.abs(pairs[0].inseam - pairs[1].inseam);
+    if (wDiff >= 4 || iDiff >= 4) {
+      return true;
+    }
+  }
+
+  const contextHint = /\b(pant|jean|denim|trouser|inseam|waist|length)\b/i.test(s);
+  if (contextHint) {
+    const inchNums = s.match(/\b(2[8-9]|[34][0-9]|5[0-4])\b/g);
+    if (inchNums && inchNums.length >= 2) {
+      const vals = inchNums
+        .map((x) => parseInt(x, 10))
+        .filter((n) => n >= 28 && n <= 54);
+      if (vals.length >= 2) {
+        const lo = Math.min(...vals);
+        const hi = Math.max(...vals);
+        if (hi - lo >= 4) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+function isSlightSizeMismatchSummary(text) {
+  const s = sanitizeText(text).toLowerCase();
+  if (!s) {
+    return false;
+  }
+
+  if (/\b(significant|significantly|major|substantial|far apart|two full|three sizes|multiple sizes|several sizes)\b/i.test(s)) {
+    return false;
+  }
+
+  if (/\b(9\.?\s*5|9\s*½|nine[\s.]*point[\s.]*five)\b.*\b(10|ten)\b|\b(10|ten)\b.*\b(9\.?\s*5|9\s*½)\b/i.test(s)) {
+    return true;
+  }
+
+  if (/\b(half[- ]?size|half size|one half|0\.5\b|\.5\s*(size|step))\b/i.test(s)) {
+    return true;
+  }
+
+  if (/\b(slight|minor|small|narrow)\b.*\b(difference|mismatch|gap)\b/i.test(s)) {
+    return true;
+  }
+
+  if (/\bone (size|letter|step)\b.*\b(difference|off)\b/i.test(s)) {
+    return true;
+  }
+
+  return false;
 }
 
 function probabilityToRiskLevel(probability) {
