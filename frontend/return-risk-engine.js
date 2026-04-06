@@ -439,6 +439,7 @@
         "Use only evidence in the JSON input. No outside product knowledge.",
         "product fields are raw visible strings from Amazon cart rows.",
         "Rules: flag size_mismatch when size differs from user's usual. Shoes: 2+ full sizes apart = high. Tops: letter sizes 2+ steps (e.g. S vs L) = high. Pants: waist or inseam 4+ inches off = high. Half-steps (9 vs 9.5) or one letter (S vs M) = moderate unless text shows a huge gap.",
+        "Keep summary, action, and sustainability each under 130 characters — one short sentence each, no bullets.",
         "Input JSON:",
         JSON.stringify(batchPayload),
         'Return only valid JSON: {"items": [<one object per cart item in order>]}',
@@ -748,18 +749,30 @@
             ? "keep"
             : "confirm_order";
 
+    const summaryShort = truncateUiText(summary, 160);
+    const actionShort = truncateUiText(actionText, 120);
+    const sustainShort = truncateUiText(sustainability, 140);
+    const conf = inferConfidenceLevel({
+      risk_level: riskLevel,
+      tags,
+      summary_text: summaryShort,
+      explanation: summaryShort
+    });
+
     return {
       return_probability: riskLevelToProbability(riskLevel),
       accidental_order_probability: tags.includes("duplicate_order") ? 0.7 : 0,
       primary_reason: primaryReason,
-      explanation: summary,
+      explanation: summaryShort,
       recommended_action: recommendedAction,
-      warning_messages: summary ? [summary] : [],
-      sustainability_message: sustainability,
+      warning_messages: summaryShort ? [summaryShort] : [],
+      sustainability_message: sustainShort,
       risk_level: riskLevel,
       tags,
-      summary_text: summary,
-      action_text: actionText
+      summary_text: summaryShort,
+      action_text: actionShort,
+      confidence: conf.confidence,
+      confidence_reason: conf.confidence_reason
     };
   }
 
@@ -961,12 +974,59 @@
     return "Gemini reasoning unavailable.";
   }
 
+  function truncateUiText(value, maxChars) {
+    const t = sanitizeText(value);
+    if (!t) return "";
+    if (t.length <= maxChars) return t;
+    return `${t.slice(0, Math.max(0, maxChars - 1)).trim()}…`;
+  }
+
+  function inferConfidenceLevel(reasoning) {
+    const r = reasoning && typeof reasoning === "object" ? reasoning : {};
+    const tags = Array.isArray(r.tags) ? r.tags : [];
+    const rl = r.risk_level ? String(r.risk_level).toLowerCase() : "";
+    const summary = sanitizeText(r.summary_text || r.summaryText || r.explanation);
+    if (r.confidence) {
+      const c = String(r.confidence).toLowerCase();
+      if (c === "high" || c === "medium" || c === "low") {
+        return {
+          confidence: c,
+          confidence_reason: sanitizeText(r.confidence_reason) || "Model-reported confidence"
+        };
+      }
+    }
+    if (tags.includes("size_mismatch") && (rl === "high" || /\b(two|2|three|3|\d+\s*(vs|versus))\b/i.test(summary))) {
+      return { confidence: "high", confidence_reason: "Strong size mismatch signal" };
+    }
+    if (tags.includes("size_mismatch") || tags.includes("duplicate_order")) {
+      return { confidence: "medium", confidence_reason: "Clear tag + profile overlap" };
+    }
+    if (tags.length || summary.length > 20) {
+      return { confidence: "medium", confidence_reason: "Mixed signals from cart text" };
+    }
+    return { confidence: "low", confidence_reason: "Limited evidence in visible text" };
+  }
+
+  function buildWhyMatters(reasoning, error) {
+    if (error || !reasoning) return "";
+    const sus = truncateUiText(reasoning.sustainability_message, 180);
+    const pr = reasoning.primary_reason || "none";
+    const hint = pr === "size_mismatch"
+      ? "Returns often ship back separately, adding packaging and transport emissions."
+      : pr === "duplicate_order"
+        ? "Duplicate buys increase unnecessary shipments and waste when one order would do."
+        : "Reviewing fit and intent before checkout cuts avoidable returns.";
+    if (sus && hint) return truncateUiText(`${sus} ${hint}`, 280);
+    return truncateUiText(sus || hint, 280);
+  }
+
   function mergeWithReasoning(reasoning, error) {
     const finalReturn = reasoning ? clamp01(reasoning.return_probability) : 0;
     const finalAccidental = reasoning ? clamp01(reasoning.accidental_order_probability) : 0;
     const warningMessages = reasoning && reasoning.warning_messages && reasoning.warning_messages.length
       ? reasoning.warning_messages
       : [];
+    const conf = inferConfidenceLevel(reasoning || {});
 
     return {
       return_probability: finalReturn,
@@ -977,9 +1037,10 @@
         : describeReasoningFailure(error),
       recommended_action: reasoning ? reasoning.recommended_action : "confirm_order",
       warning_messages: warningMessages,
-      sustainability_message: reasoning && reasoning.sustainability_message
-        ? reasoning.sustainability_message
-        : "",
+      sustainability_message: truncateUiText(
+        reasoning && reasoning.sustainability_message ? reasoning.sustainability_message : "",
+        140
+      ),
       risk_level: reasoning && reasoning.risk_level
         ? reasoning.risk_level
         : finalReturn >= 0.7 ? "high" : finalReturn >= 0.45 ? "moderate" : "low",
@@ -988,8 +1049,18 @@
         : finalReturn >= 0.7 ? "high return risk" : finalReturn >= 0.45 ? "moderate return risk" : "low return risk",
       accidentalLabel: finalAccidental >= 0.6 ? "possible accidental order" : "",
       tags: reasoning && Array.isArray(reasoning.tags) ? reasoning.tags : [],
-      summaryText: reasoning && (reasoning.summary_text || reasoning.summaryText) ? (reasoning.summary_text || reasoning.summaryText) : "",
-      actionText: reasoning && reasoning.action_text ? reasoning.action_text : "",
+      summaryText: truncateUiText(
+        reasoning && (reasoning.summary_text || reasoning.summaryText) ? (reasoning.summary_text || reasoning.summaryText) : "",
+        160
+      ),
+      actionText: truncateUiText(reasoning && reasoning.action_text ? reasoning.action_text : "", 120),
+      confidence: conf.confidence,
+      confidence_reason: conf.confidence_reason,
+      why_matters: buildWhyMatters(reasoning, error),
+      impact_line: truncateUiText(
+        reasoning && reasoning.impact_line ? reasoning.impact_line : "",
+        120
+      ),
       sustainability: {
         avoidableReturnEvent: false,
         estimatedAddedShippingKg: 0,

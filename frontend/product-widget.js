@@ -164,6 +164,7 @@
     }
 
     const profile = await global.ReturnRiskEngine.loadStoredProfileForAnalysis();
+    global.__lastIntentCartProfile = profile && typeof profile === "object" ? profile : {};
     if (!profile) {
       renderSetupState();
       return;
@@ -672,6 +673,37 @@
     `;
   }
 
+  function detectReviewFitLabel(fitGuidance) {
+    const lines = Array.isArray(fitGuidance)
+      ? fitGuidance.map((s) => sanitizeWidgetText(s)).filter(Boolean)
+      : [];
+    for (const line of lines) {
+      const low = line.toLowerCase();
+      if (/\bruns small\b/i.test(low)) return "Detected from reviews: runs small";
+      if (/\bruns large\b/i.test(low)) return "Detected from reviews: runs large";
+      if (/\btrue to size\b/i.test(low) || /\btrue-to-size\b/i.test(low)) return "Detected from reviews: true to size";
+    }
+    return "";
+  }
+
+  function buildProfileAnchorLines(profile, productPage) {
+    if (!profile || typeof profile !== "object") return [];
+    const out = [];
+    const title = `${productPage.title || ""} ${productPage.selectedVariantInfo || ""}`.toLowerCase();
+    const sizes = profile.topSizesByCategory || {};
+    if (/\b(shoe|sneaker|boot|sandal)\b/i.test(title) && sizes.shoes && sizes.shoes[0] && sizes.shoes[0].value) {
+      out.push(`You usually buy size ${sizes.shoes[0].value} (shoes).`);
+    }
+    if (/\b(shirt|tee|hoodie|top|polo)\b/i.test(title) && sizes.shirts && sizes.shirts[0] && sizes.shirts[0].value) {
+      out.push(`You usually buy shirt size ${sizes.shirts[0].value}.`);
+    }
+    const colors = profile.topColors || [];
+    if (colors[0] && colors[0].value) {
+      out.push(`You often buy ${colors[0].value} in apparel or tops.`);
+    }
+    return out.slice(0, 2);
+  }
+
   function renderAnalysis(productPage, finalRisk) {
     const root = mountWidgetRoot();
     if (!root || !finalRisk) {
@@ -700,16 +732,26 @@
     const showSuggestion = action && action !== "keep" && action !== "confirm_order";
     const suggestionText = showSuggestion ? actionLabel(action) : "";
 
+    const reviewLabel = detectReviewFitLabel(productPage.fitGuidance);
+    const conf = finalRisk.confidence ? String(finalRisk.confidence).toLowerCase() : "medium";
+    const confReason = sanitizeWidgetText(finalRisk.confidence_reason);
+    const whyMatters = sanitizeWidgetText(finalRisk.why_matters);
+    const anchorLines = buildProfileAnchorLines(global.__lastIntentCartProfile || {}, productPage);
+
     root.className = `ecocart-product-widget ecocart-product-widget--${riskTone}`;
     root.innerHTML = `
       <div class="ecocart-product-widget__header">
         ${LOGO_HTML}
         <span class="ecocart-product-widget__pill ecocart-product-widget__pill--${riskTone}">${riskIcon(riskTone)} ${riskTone.charAt(0).toUpperCase() + riskTone.slice(1)} return risk</span>
       </div>
+      <p class="ecocart-product-widget__confidence">Confidence: <strong>${escapeHtml(conf)}</strong>${confReason ? ` — ${escapeHtml(confReason)}` : ""}</p>
+      ${anchorLines.map((line) => `<p class="ecocart-product-widget__anchor">${escapeHtml(line)}</p>`).join("")}
+      ${reviewLabel ? `<p class="ecocart-product-widget__review-label">${escapeHtml(reviewLabel)}</p>` : ""}
       ${bodyLine ? `<p class="ecocart-product-widget__body">${escapeHtml(bodyLine)}</p>` : ""}
       ${showFitLine ? `<p class="ecocart-product-widget__fit">📏 ${escapeHtml(fitSnippet)}</p>` : ""}
       ${suggestionText ? `<p class="ecocart-product-widget__suggestion">${escapeHtml(suggestionText)}</p>` : ""}
       ${finalRisk.sustainability_message ? `<p class="ecocart-product-widget__note">${escapeHtml(finalRisk.sustainability_message)}</p>` : ""}
+      ${whyMatters ? `<details class="ecocart-product-widget__why"><summary>Why this matters</summary><p>${escapeHtml(whyMatters)}</p></details>` : ""}
     `;
   }
 
@@ -796,43 +838,43 @@
         box-sizing: border-box;
         width: 100%;
         margin: 10px 0 0;
-        border-radius: 12px;
-        border: 1.5px solid #a7f3d0;
-        background: #ffffff;
-        padding: 11px 13px;
+        border-radius: 14px;
+        border: 1px solid rgba(27, 67, 50, 0.14);
+        background: linear-gradient(165deg, rgba(255,255,255,0.98) 0%, #f8fdf9 100%);
+        padding: 13px 15px;
         font-family: -apple-system, BlinkMacSystemFont, "Amazon Ember", Arial, sans-serif !important;
         font-size: 13px !important;
-        line-height: 1.4 !important;
-        color: #1a2e1a;
-        box-shadow: 0 1px 4px rgba(27,67,50,0.07);
+        line-height: 1.45 !important;
+        color: #132818;
+        box-shadow: 0 2px 8px rgba(15, 40, 25, 0.06), 0 1px 2px rgba(15, 40, 25, 0.04);
       }
 
       /* risk-level tints — low stays white/green, moderate goes warm, high goes red */
       #${ROOT_ID}.ecocart-product-widget--low {
-        border-color: #a7f3d0;
-        background: #f0fdf4;
+        border-color: rgba(52, 211, 153, 0.45);
+        background: linear-gradient(165deg, #f0fdf4 0%, #ecfdf5 100%);
       }
 
       #${ROOT_ID}.ecocart-product-widget--moderate {
-        border-color: #fde68a;
-        background: #fffdf0;
+        border-color: rgba(251, 191, 36, 0.55);
+        background: linear-gradient(165deg, #fffdf5 0%, #fffbeb 100%);
       }
 
       #${ROOT_ID}.ecocart-product-widget--high {
-        border-color: #fca5a5;
-        background: #fff8f8;
+        border-color: rgba(248, 113, 113, 0.55);
+        background: linear-gradient(165deg, #fff8f8 0%, #fef2f2 100%);
       }
 
       #${ROOT_ID}.ecocart-product-widget--error {
         border-color: #f87171;
-        background: #fff1f1;
+        background: linear-gradient(165deg, #fff1f1 0%, #fef2f2 100%);
       }
 
       #${ROOT_ID}.ecocart-product-widget--muted,
       #${ROOT_ID}.ecocart-product-widget--setup,
       #${ROOT_ID}.ecocart-product-widget--loading {
-        border-color: #d4e8d4;
-        background: #f8faf8;
+        border-color: rgba(27, 67, 50, 0.12);
+        background: linear-gradient(165deg, #f8faf8 0%, #f8faf8 100%);
       }
 
       /* header row */
@@ -883,15 +925,17 @@
         justify-content: center !important;
         gap: 4px !important;
         border-radius: 99px !important;
-        padding: 2px 9px !important;
-        font-size: 11px !important;
+        padding: 4px 11px !important;
+        font-size: 10px !important;
         font-weight: 700 !important;
         line-height: 1.4 !important;
         white-space: nowrap !important;
-        letter-spacing: 0.03em !important;
+        letter-spacing: 0.06em !important;
         text-transform: uppercase !important;
         background: #e8f5e9;
-        color: #1b4332;
+        color: #14532d;
+        border: 1px solid rgba(27, 67, 50, 0.14);
+        box-shadow: 0 1px 2px rgba(0,0,0,0.05);
       }
 
       #${ROOT_ID} .ecocart-product-widget__pill--low {
@@ -964,6 +1008,41 @@
         font-size: 11px;
         color: #065f46;
         line-height: 1.4;
+      }
+
+      #${ROOT_ID} .ecocart-product-widget__confidence {
+        margin: 6px 0 0 !important;
+        font-size: 11px !important;
+        line-height: 1.45 !important;
+        color: #4b5563;
+      }
+
+      #${ROOT_ID} .ecocart-product-widget__anchor {
+        margin: 4px 0 0 !important;
+        font-size: 11px !important;
+        line-height: 1.45 !important;
+        color: #4b5563;
+      }
+
+      #${ROOT_ID} .ecocart-product-widget__review-label {
+        margin: 6px 0 0 !important;
+        font-size: 11px !important;
+        font-weight: 600 !important;
+        line-height: 1.4 !important;
+        color: #1e3a8a;
+      }
+
+      #${ROOT_ID} .ecocart-product-widget__why {
+        margin: 8px 0 0 !important;
+        font-size: 11px !important;
+        line-height: 1.45 !important;
+        color: #4b5563;
+      }
+
+      #${ROOT_ID} .ecocart-product-widget__why summary {
+        cursor: pointer;
+        font-weight: 600;
+        color: #1b4332;
       }
     `;
 

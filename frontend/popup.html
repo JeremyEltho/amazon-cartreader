@@ -60,6 +60,12 @@
 
           <div id="profile-glance" class="profile-glance" hidden></div>
 
+          <div id="impact-saved-block" class="impact-saved" hidden>
+            <p class="impact-saved__title">Impact saved (this week)</p>
+            <p id="impact-saved-line" class="impact-saved__line"></p>
+          </div>
+          <p id="efficacy-line" class="efficacy-line" hidden></p>
+
           <div class="eco-summary">
             <div class="eco-summary__item">
               <p class="eco-summary__value" id="eco-co2">-</p>
@@ -78,6 +84,19 @@
             <p class="recent-buys__title">Recent purchases</p>
             <ul id="recent-buys-list" class="recent-buys__list"></ul>
           </div>
+
+          <details id="buy-next-block" class="details-block">
+            <summary>What to buy next</summary>
+            <p class="buy-next__hint">Quick searches based on your profile (opens Amazon in a new tab).</p>
+            <div id="buy-next-buttons" class="buy-next__buttons"></div>
+            <div class="buy-next__search">
+              <label class="buy-next__search-label" for="buy-next-search-input">Search Amazon</label>
+              <div class="buy-next__search-row">
+                <input id="buy-next-search-input" type="search" placeholder="e.g. organic cotton tees" autocomplete="off">
+                <button id="buy-next-search-btn" type="button" class="btn btn--secondary">Go</button>
+              </div>
+            </div>
+          </details>
 
           <details id="eco-insights-wrap" class="details-block">
             <summary>Footprint details</summary>

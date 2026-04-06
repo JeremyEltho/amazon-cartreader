@@ -65,6 +65,12 @@ const copySummaryBtnEl   = document.getElementById("copy-summary-btn");
 const cartVsHistoryEl    = document.getElementById("cart-vs-history");
 const profileRelativeEl  = document.getElementById("profile-relative");
 const darkModeToggleEl   = document.getElementById("dark-mode-toggle");
+const impactSavedBlockEl = document.getElementById("impact-saved-block");
+const impactSavedLineEl  = document.getElementById("impact-saved-line");
+const efficacyLineEl     = document.getElementById("efficacy-line");
+const buyNextButtonsEl   = document.getElementById("buy-next-buttons");
+const buyNextSearchInputEl = document.getElementById("buy-next-search-input");
+const buyNextSearchBtnEl = document.getElementById("buy-next-search-btn");
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -74,7 +80,9 @@ const STORAGE_KEYS = {
   scrapedOrdersBuffer: "scrapedOrdersBuffer",
   ecoStats: "ecoStats",
   manualPreferences: "manualPreferences",
-  darkModeUi: "darkModeUi"
+  darkModeUi: "darkModeUi",
+  intentCartImpactStats: "intentCartImpactStats",
+  intentCartEfficacy: "intentCartEfficacy"
 };
 
 const HEALTH_ENDPOINTS = [
@@ -148,6 +156,20 @@ async function init() {
   await syncProfileWithBackend();
   await refreshBackendStatus();
 
+  if (buyNextSearchBtnEl && buyNextSearchInputEl) {
+    buyNextSearchBtnEl.addEventListener("click", handleBuyNextSearch);
+    buyNextSearchInputEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") handleBuyNextSearch();
+    });
+  }
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    if (changes.intentCartImpactStats || changes.intentCartEfficacy) {
+      renderImpactAndEfficacyFromStorage();
+    }
+  });
+
   const tab = await getActiveTab();
   render(tab);
   await loadCart(tab);
@@ -213,6 +235,11 @@ function render(tab) {
     renderManualPreferencePrompt();
   }
 
+  renderImpactAndEfficacyFromStorage();
+  if (hasProfile) {
+    renderBuyNext();
+  }
+
   // Scraper panel: show on orders page OR if we have collected orders
   scraperPanelEl.hidden = !onOrdersPage && !hasScraped;
 
@@ -266,6 +293,13 @@ function renderProfileExtras() {
   personalityLabelEl.hidden = !personality;
 
   profileGlanceEl.innerHTML = "";
+  const anchors = buildPersonalAnchorLines(currentProfile);
+  for (const line of anchors) {
+    const p = document.createElement("p");
+    p.className = "profile-glance__anchor";
+    p.textContent = line;
+    profileGlanceEl.appendChild(p);
+  }
   const brands = (currentProfile.topBrands || []).slice(0, 3);
   const colors = (currentProfile.topColors || []).slice(0, 3);
   for (const b of brands) {
@@ -299,6 +333,144 @@ function makeGlancePill(text) {
   span.className = "pill-glance";
   span.textContent = text;
   return span;
+}
+
+function formatCartAnchorHint(item, profile) {
+  if (!profile || typeof profile !== "object") return "";
+  const blob = `${item && item.title ? item.title : ""} ${item && item.variationText ? item.variationText : ""}`;
+  const t = blob.toLowerCase();
+  const sizes = profile.topSizesByCategory || {};
+  if (/\b(shoe|sneaker|boot|boots|sandal|sandals)\b/i.test(t) && sizes.shoes && sizes.shoes[0] && sizes.shoes[0].value) {
+    return `You usually buy size ${sizes.shoes[0].value} (shoes).`;
+  }
+  if (/\b(shirt|tee|t-shirt|hoodie|polo|top|crewneck)\b/i.test(t) && sizes.shirts && sizes.shirts[0] && sizes.shirts[0].value) {
+    return `You usually buy shirt size ${sizes.shirts[0].value}.`;
+  }
+  const lines = buildPersonalAnchorLines(profile);
+  return lines[0] || "";
+}
+
+function buildPersonalAnchorLines(profile) {
+  if (!profile || typeof profile !== "object") return [];
+  const out = [];
+  const sizes = profile.topSizesByCategory || {};
+  if (Array.isArray(sizes.shoes) && sizes.shoes[0] && sizes.shoes[0].value) {
+    out.push(`You usually buy shoe size ${sizes.shoes[0].value}.`);
+  }
+  if (Array.isArray(sizes.shirts) && sizes.shirts[0] && sizes.shirts[0].value) {
+    out.push(`You often buy shirt size ${sizes.shirts[0].value}.`);
+  }
+  const colors = profile.topColors || [];
+  if (colors[0] && colors[0].value) {
+    out.push(`You often buy ${colors[0].value} in apparel or tops.`);
+  }
+  const repeats = profile.repeatPurchasePatterns || [];
+  if (repeats[0] && (repeats[0].title || repeats[0].signature)) {
+    const t = String(repeats[0].title || repeats[0].signature || "").trim();
+    if (t) out.push(`You bought something like “${t.slice(0, 72)}${t.length > 72 ? "…" : ""}” before.`);
+  }
+  return out.slice(0, 4);
+}
+
+function mondayStartMs() {
+  const d = new Date();
+  const day = d.getDay();
+  const diff = (day + 6) % 7;
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - diff);
+  return d.getTime();
+}
+
+function ensureImpactWeek(stats) {
+  const start = mondayStartMs();
+  const s = stats && typeof stats === "object" ? stats : {};
+  if (s.weekStartMs !== start) {
+    return { returnsAvoided: 0, co2KgSaved: 0, shipmentsPrevented: 0, weekStartMs: start };
+  }
+  return {
+    returnsAvoided: Number(s.returnsAvoided) || 0,
+    co2KgSaved: Number(s.co2KgSaved) || 0,
+    shipmentsPrevented: Number(s.shipmentsPrevented) || 0,
+    weekStartMs: s.weekStartMs || start
+  };
+}
+
+async function renderImpactAndEfficacyFromStorage() {
+  if (!impactSavedBlockEl || !impactSavedLineEl || !efficacyLineEl) return;
+
+  const raw = await chrome.storage.local.get(["intentCartImpactStats", "intentCartEfficacy"]);
+  const impact = ensureImpactWeek(raw.intentCartImpactStats);
+  const eff = raw.intentCartEfficacy && typeof raw.intentCartEfficacy === "object"
+    ? raw.intentCartEfficacy
+    : {};
+
+  const hasImpact = impact.returnsAvoided > 0 || impact.co2KgSaved > 0 || impact.shipmentsPrevented > 0;
+  impactSavedBlockEl.hidden = !hasImpact;
+  if (hasImpact) {
+    const r = Math.round(impact.returnsAvoided * 10) / 10;
+    const c = Math.round(impact.co2KgSaved * 10) / 10;
+    const z = Math.round(impact.shipmentsPrevented * 10) / 10;
+    impactSavedLineEl.textContent =
+      `You likely avoided ${r} return(s), saved ~${c} kg CO₂e, and prevented ~${z} extra shipment leg(s) — local estimate only.`;
+  }
+
+  const shown = Number(eff.warningsShown) || 0;
+  const actions = (Number(eff.removedAfterWarning) || 0) + (Number(eff.variantChangedAfterWarning) || 0);
+  efficacyLineEl.hidden = shown < 1 && actions < 1;
+  if (!efficacyLineEl.hidden) {
+    const pct = shown > 0 ? Math.min(100, Math.round((actions / shown) * 100)) : 0;
+    efficacyLineEl.textContent =
+      shown > 0
+        ? `Actions taken on ${pct}% of warned lines (shown: ${shown}, attributed actions: ${actions}).`
+        : `Attributed actions from warnings: ${actions}.`;
+  }
+}
+
+function amazonSearchUrl(query) {
+  const u = new URL("https://www.amazon.com/s");
+  u.searchParams.set("k", query);
+  return u.toString();
+}
+
+function renderBuyNext() {
+  if (!buyNextButtonsEl || !currentProfile) return;
+
+  buyNextButtonsEl.innerHTML = "";
+  const topCat = currentProfile.topCategories && currentProfile.topCategories[0]
+    ? String(currentProfile.topCategories[0].value || "").toLowerCase()
+    : "";
+  const color = currentProfile.topColors && currentProfile.topColors[0]
+    ? String(currentProfile.topColors[0].value || "").trim()
+    : "";
+
+  const queries = [];
+  if (topCat && color) queries.push({ label: "Similar to your style", q: `${color} ${topCat} sustainable` });
+  if (topCat) queries.push({ label: "Restock category", q: `best rated ${topCat}` });
+  if (color) queries.push({ label: "Favorite color picks", q: `${color} essentials` });
+  queries.push({ label: "Low-waste household", q: "refillable household essentials" });
+
+  const seen = new Set();
+  for (const row of queries) {
+    if (!row.q || seen.has(row.q)) continue;
+    seen.add(row.q);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn--secondary buy-next__btn";
+    btn.textContent = row.label;
+    btn.addEventListener("click", () => {
+      chrome.tabs.create({ url: amazonSearchUrl(row.q) });
+    });
+    buyNextButtonsEl.appendChild(btn);
+    if (buyNextButtonsEl.childElementCount >= 5) break;
+  }
+}
+
+function handleBuyNextSearch() {
+  const q = buyNextSearchInputEl && buyNextSearchInputEl.value
+    ? buyNextSearchInputEl.value.trim()
+    : "";
+  if (!q) return;
+  chrome.tabs.create({ url: amazonSearchUrl(q) });
 }
 
 function deriveShoppingPersonality(profile) {
@@ -636,7 +808,11 @@ async function renderCart(data) {
   const analyses = window.ReturnRiskEngine
     ? await window.ReturnRiskEngine.analyzeCartItems(items, profileForAnalysis, {})
     : [];
-  const evaluatedItems = items.map((item, index) => evaluateCartItem(item, analyses[index]));
+  const evaluatedItems = items.map((item, index) => {
+    const row = evaluateCartItem(item, analyses[index]);
+    row.anchorHint = formatCartAnchorHint(item, profileForAnalysis);
+    return row;
+  });
   setCartRiskBadgeFromItems(evaluatedItems);
   cartItemsEl.innerHTML = "";
   for (const item of evaluatedItems) {
@@ -682,7 +858,10 @@ function evaluateCartItem(item, analysis) {
     reason: finalRisk ? finalRisk.primary_reason : "none",
     explanation: summaryText,
     sustainabilityMessage: finalRisk ? finalRisk.sustainability_message : "",
-    sustainability: finalRisk ? finalRisk.sustainability : null
+    sustainability: finalRisk ? finalRisk.sustainability : null,
+    confidence: finalRisk && finalRisk.confidence ? finalRisk.confidence : "medium",
+    confidenceReason: finalRisk && finalRisk.confidence_reason ? finalRisk.confidence_reason : "",
+    whyMatters: finalRisk && finalRisk.why_matters ? finalRisk.why_matters : ""
   };
 }
 
@@ -700,7 +879,9 @@ function buildCartItemEl(item) {
   if (item.priceText) meta.appendChild(makePill(item.priceText));
   if (item.quantityText) meta.appendChild(makePill(item.quantityText));
   if (item.sizeText) meta.appendChild(makePill(`Size: ${item.sizeText}`));
+  if (item.anchorHint) meta.appendChild(makePill(item.anchorHint, "anchor"));
   if (item.warningText) meta.appendChild(makePill("⚠ Size mismatch", "warn"));
+  if (item.confidence) meta.appendChild(makePill(`Confidence: ${item.confidence}`, "confidence"));
   if (item.riskLabel) meta.appendChild(makePill(item.riskLabel, item.riskProbability >= 0.7 ? "risk-high" : item.riskProbability >= 0.45 ? "risk-medium" : "risk-low"));
   if (item.accidentalLabel) meta.appendChild(makePill(item.accidentalLabel, "accidental"));
   if (item.sustainability && item.sustainability.scorePenalty > 0) {
@@ -734,6 +915,20 @@ function buildCartItemEl(item) {
     sustainability.className = "cart-item__sustainability";
     sustainability.textContent = item.sustainabilityMessage;
     li.appendChild(sustainability);
+  }
+
+  const whyText = [item.whyMatters, item.confidenceReason].filter(Boolean).join(" ");
+  if (whyText) {
+    const details = document.createElement("details");
+    details.className = "cart-item__why";
+    const sum = document.createElement("summary");
+    sum.textContent = "Why this matters";
+    details.appendChild(sum);
+    const body = document.createElement("p");
+    body.className = "cart-item__why-body";
+    body.textContent = whyText;
+    details.appendChild(body);
+    li.appendChild(details);
   }
 
   return li;
@@ -871,7 +1066,9 @@ async function handleExportData() {
       STORAGE_KEYS.manualPreferences,
       STORAGE_KEYS.scrapedOrdersBuffer,
       STORAGE_KEYS.preferredShoeSize,
-      STORAGE_KEYS.darkModeUi
+      STORAGE_KEYS.darkModeUi,
+      STORAGE_KEYS.intentCartImpactStats,
+      STORAGE_KEYS.intentCartEfficacy
     ]);
 
     const payload = {
@@ -883,7 +1080,9 @@ async function handleExportData() {
       manualPreferences: stored[STORAGE_KEYS.manualPreferences] || null,
       scrapedOrdersBuffer: stored[STORAGE_KEYS.scrapedOrdersBuffer] || [],
       preferredShoeSize: stored[STORAGE_KEYS.preferredShoeSize] || "",
-      darkModeUi: Boolean(stored[STORAGE_KEYS.darkModeUi])
+      darkModeUi: Boolean(stored[STORAGE_KEYS.darkModeUi]),
+      intentCartImpactStats: stored[STORAGE_KEYS.intentCartImpactStats] || null,
+      intentCartEfficacy: stored[STORAGE_KEYS.intentCartEfficacy] || null
     };
 
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -943,6 +1142,14 @@ async function handleImportData(event) {
 
     if (typeof data.darkModeUi === "boolean") {
       updates[STORAGE_KEYS.darkModeUi] = data.darkModeUi;
+    }
+
+    if (data.intentCartImpactStats && typeof data.intentCartImpactStats === "object") {
+      updates[STORAGE_KEYS.intentCartImpactStats] = data.intentCartImpactStats;
+    }
+
+    if (data.intentCartEfficacy && typeof data.intentCartEfficacy === "object") {
+      updates[STORAGE_KEYS.intentCartEfficacy] = data.intentCartEfficacy;
     }
 
     if (Object.keys(updates).length === 0) {
