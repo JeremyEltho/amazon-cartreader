@@ -7,10 +7,15 @@ A Chrome Manifest V3 extension that turns your Amazon order history into a perso
 ## What it does
 
 ### 1. Order history scraping
-Navigate to your Amazon orders page and the extension injects a scraper panel into its popup. You can scan a single page or automatically paginate through all order pages. Orders are collected in memory, then saved to a local SQLite database via the backend.
+Navigate to your Amazon orders page and use the popup scraper. You can:
+
+- **Scan all order pages** — walks full-year filters from **2025 through the current year** (not Amazon’s default three-month window) in a background tab.
+- **Scan this view** — from whatever orders view is open in the active tab (year filter, etc.), paginates through **all pages in that view** without closing your tab.
+
+After a crawl finishes, the **service worker** merges rows into `chrome.storage.local`, optionally syncs orders to the backend when it is running, and **builds your eco + preference profile automatically** so work is not lost if the popup closes.
 
 ### 2. Eco + preference profile
-Once orders are collected, the **Build eco profile** button sends them through a two-stage pipeline:
+The profile is built from scraped orders via a two-stage pipeline (also triggered automatically after a successful crawl). You can still use **Build eco profile** manually if you only scraped a page or need to rebuild:
 
 - **Rule-based parser** (`order-profile.js`) extracts top categories, brands, colors, sizes (shoes, shirts, pants, outerwear), flavors, and scents from product titles.
 - **Gemini Flash** (`/api/ai-preference-profile`) re-analyzes the same orders and merges results, with the AI layer taking precedence where it has higher-confidence extractions.
@@ -46,12 +51,15 @@ When you open the popup on `amazon.com/cart`, the extension reads your cart item
 - **Recommended action** — `keep | review_size | compare_with_past_purchase | confirm_order | remove_duplicate | switch_variant`
 - **Tags** — used to surface inline warnings on each cart item card
 
+For **footwear** with a clear size mismatch, the engine can **override** the model’s short summary with a **numeric US size gap** (e.g. usual 4 vs selected 10 → six full sizes), so the copy matches the numbers instead of vague phrases like “two sizes.”
+
 ### 6. Product page widget
 On any Amazon product detail page, `product-widget.js` injects a small IntentCart panel that:
 
 - Parses fit guidance text from Amazon's own review summary ("runs small", "size down", etc.)
 - Runs the return risk engine against your profile for the specific product
-- Shows a risk badge and actionable recommendation inline on the page
+- Shows a risk badge, confidence line, profile anchors (usual sizes/colors when relevant), and an expandable **Why this matters** line
+- **Review logic** scans all visible fit snippets (not just the first line), labels mixed or conflicting sizing when appropriate, and avoids showing a “true to size” quote under a summary that already says the shoe **runs large / wide** (or duplicating the same line twice)
 
 ### 7. Shoe size warning modal
 `content.js` watches the cart page for shoe items. If a shoe's size variant doesn't match your stored preferred shoe size, a warning modal appears before you proceed to checkout.
@@ -71,7 +79,7 @@ amazon-cartreader/
 │   ├── order-profile.js           (fetch, parse, and preference profile pipeline)
 │   ├── orders-scraper.js          (Amazon order history page scraper)
 │   ├── content.js                 (cart parser + shoe-size warning modal)
-│   └── background.js              (service worker)
+│   └── background.js              (service worker: order crawl + persist + profile build via importScripts)
 ├── backend/                       ← Local Node.js server
 │   ├── server.js                  (SQLite persistence + Gemini API proxy)
 │   └── imported-orders.example.json
@@ -110,11 +118,11 @@ The server starts at `http://localhost:3000`. The extension also tries `127.0.0.
 
 ### Recommended flow (scraper)
 
-1. Start the backend with your Gemini key.
+1. Start the backend with your Gemini key (optional but recommended for SQLite backup and proxied AI).
 2. Go to `amazon.com/your-orders/orders` in Chrome.
 3. Open the IntentCart popup — the scraper panel appears.
-4. Click **Scan all order pages** (auto-paginates) or **Scan this page** for a single page.
-5. Click **Build eco profile** when orders are collected.
+4. Click **Scan all order pages** (year-by-year crawl) or open a filtered view (e.g. a single year) and use **Scan all pages in this view**.
+5. Wait for the crawl to finish — your profile and eco stats update **automatically** in the background (you can still tap **Build eco profile** to rebuild manually).
 6. View your lifetime CO₂e, return waste stats, and Gemini-powered sustainability tips.
 7. Open your Amazon cart to see the eco grade and per-item return risk.
 
