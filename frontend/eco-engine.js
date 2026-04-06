@@ -366,5 +366,16 @@ Respond with ONLY valid JSON, no markdown:
     return Math.round(n * 10) / 10;
   }
 
-  window.EcoEngine = { computeEcoStats, scoreCart, getAiRecommendation };
+  /** kg CO₂e for one unit from title/category hint (used by impact tracker). */
+  function estimateItemCo2Kg(title, explicitCategory) {
+    const category = inferCategory(title, explicitCategory);
+    return round(getCo2(category));
+  }
+
+  window.EcoEngine = {
+    computeEcoStats,
+    scoreCart,
+    getAiRecommendation,
+    estimateItemCo2Kg
+  };
 })();

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "IntentCart",
-  "version": "2.0.6",
+  "version": "2.0.8",
   "description": "See the environmental impact of your Amazon purchases and get AI-powered sustainability recommendations.",
   "permissions": [
     "activeTab",
@@ -29,6 +29,7 @@
         "shared-gemini-config.js",
         "eco-engine.js",
         "return-risk-engine.js",
+        "impact-metrics.js",
         "content.js"
       ],
       "run_at": "document_idle"
